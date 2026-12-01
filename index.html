@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#000000">
+<meta name="color-scheme" content="dark">
+<title>Ugeplan</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <button id="prev" aria-label="Forrige uge">‹</button>
+  <div id="title" role="button" tabindex="0">
+    <div id="wk"></div>
+    <div id="range"></div>
+    <input type="date" id="jump" aria-label="Gå til dato">
+  </div>
+  <button id="next" aria-label="Næste uge">›</button>
+  <span class="sp"></span>
+  <button id="today" class="txt">I dag</button>
+  <button id="eraser" aria-label="Viskelæder" hidden>⌫</button>
+  <button id="pen" aria-label="Pen-tilstand">✎</button>
+  <button id="calc" aria-label="Kladde og regner">∑</button>
+  <button id="menu" aria-label="Indstillinger">⋯</button>
+</header>
+<main id="grid">
+  <div id="rows"></div>
+  <canvas id="ink"></canvas>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
