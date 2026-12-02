@@ -46,7 +46,10 @@ function load() {
   } catch (e) {}
   return blank();
 }
-function save() { localStorage.setItem(KEY, JSON.stringify(S)); }
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('Kunne ikke gemme!'); return; }
+  if (typeof bc !== 'undefined' && bc) bc.postMessage({ data: 1 });
+}
 
 // Lille IndexedDB-lager til håndskrift (kan blive stort)
 const idb = {
@@ -146,7 +149,12 @@ function rollover() {
   if (ch) save();
 }
 function occursOn(s, k) {
-  return s.weekdays.includes(wdOf(dparse(k))) && k >= s.start && (!s.until || k <= s.until) && !(s.skip || []).includes(k);
+  const d = dparse(k);
+  if (!s.weekdays.includes(wdOf(d)) || k < s.start || (s.until && k > s.until) || (s.skip || []).includes(k)) return false;
+  const every = s.every || 1;
+  if (every === 1) return true;
+  const weeks = Math.round((mondayOf(d) - mondayOf(dparse(s.start))) / 6048e5);
+  return weeks % every === 0;
 }
 function entriesFor(k) {
   const out = [];
@@ -154,7 +162,7 @@ function entriesFor(k) {
     if (it.date === k) out.push({ kind: 'item', id: it.id, type: it.type, title: it.title, time: it.time || '', end: it.end || '', done: !!it.done, date: k, from: it.origDate && it.origDate !== k ? it.origDate : null, order: idx });
   });
   S.series.forEach((s, idx) => {
-    if (occursOn(s, k)) out.push({ kind: 'occ', id: s.id, type: s.type, title: s.title, time: s.time || '', end: s.end || '', done: !!(s.done && s.done[k]), date: k, rep: true, order: -1000 + idx });
+    if (occursOn(s, k)) out.push({ kind: 'occ', id: s.id, type: s.type, title: s.title, time: s.time || '', end: s.end || '', done: !!(s.done && s.done[k]), date: k, rep: true, every: s.every || 1, order: -1000 + idx });
   });
   return out;
 }
@@ -188,6 +196,8 @@ function deleteEntry(ds, all) {
   save(); render();
 }
 
+const repText = s => (s.every > 1 ? `hver ${s.every}. uge: ` : 'hver uge: ') + s.weekdays.map(w => DSHORT[w - 1]).join(', ');
+
 // ---------- visning ----------
 let weekStart = mondayOf(new Date());
 let lastToday = todayKey();
@@ -197,7 +207,7 @@ function itemHtml(x) {
   return `<div class="it${x.done ? ' done' : ''}" data-kind="${x.kind}" data-id="${x.id}" data-date="${x.date}">`
     + (x.type === 'todo' ? `<span class="bx">${x.done ? '✓' : '•'}</span>` : '')
     + (x.time ? `<span class="tm">${x.time}${x.end ? '–' + x.end : ''}</span>` : '')
-    + `<span class="tx">${esc(x.title)}${x.rep ? ' <span class="rp">↻</span>' : ''}${x.from ? ` <span class="fr">fra ${shortDate(x.from)}</span>` : ''}</span></div>`;
+    + `<span class="tx">${esc(x.title)}${x.rep ? ` <span class="rp">↻${x.every > 1 ? x.every : ''}</span>` : ''}${x.from ? ` <span class="fr">fra ${shortDate(x.from)}</span>` : ''}</span></div>`;
 }
 const listHtml = l => l.map(itemHtml).join('');
 function dayHead(d) {
@@ -256,7 +266,7 @@ function actions(ds) {
   const tomorrow = dkey(addDays(dparse(ds.date), 1)), nextWeek = dkey(addDays(dparse(ds.date), 7));
   const el = sheet(`
     <h3>${esc(src.title)}</h3>
-    <div class="sub">${shortDate(ds.date)}${src.time ? ' · ' + src.time + (src.end ? '–' + src.end : '') : ''}${!isItem ? ' · gentages ' + src.weekdays.map(w => DSHORT[w - 1]).join(', ') : ''}</div>
+    <div class="sub">${shortDate(ds.date)}${src.time ? ' · ' + src.time + (src.end ? '–' + src.end : '') : ''}${!isItem ? ' · ' + repText(src) : ''}</div>
     <div class="col">
       ${src.type === 'todo' ? `<button class="btn pri" data-a="done">${done ? 'Markér som ikke færdig' : '✓ Færdig'}</button>` : ''}
       <div class="f">Udsæt${!isItem ? ' (kun denne gang)' : ''}
@@ -285,13 +295,13 @@ function actions(ds) {
 
 // Opret / rediger
 function openEditor(o) {
-  let type = o.type || 'todo', title = '', date = o.date || todayKey(), time = '', end = '', wds = [], until = '';
+  let type = o.type || 'todo', title = '', date = o.date || todayKey(), time = '', end = '', wds = [], until = '', rep = 0;
   let src = null;
   if (o.edit) {
     src = o.edit.kind === 'item' ? findItem(o.edit.id) : findSeries(o.edit.id);
     if (!src) return;
     ({ type, title } = src); time = src.time || ''; end = src.end || '';
-    if (o.edit.kind === 'item') date = src.date; else { date = src.start; wds = [...src.weekdays]; until = src.until || ''; }
+    if (o.edit.kind === 'item') date = src.date; else { date = src.start; wds = [...src.weekdays]; until = src.until || ''; rep = src.every || 1; }
   }
   const el = sheet(`
     <h3>${o.edit ? 'Rediger' : 'Ny'}</h3>
@@ -302,7 +312,10 @@ function openEditor(o) {
       <label class="f">Tid<input type="time" id="etm" value="${time}"></label>
       <label class="f" id="endf">Slut<input type="time" id="ee" value="${end}"></label>
     </div>
-    <div class="f">Gentag hver
+    <label class="f">Gentag
+      <select id="erep">${['Gentages ikke', 'Hver uge', 'Hver 2. uge', 'Hver 3. uge', 'Hver 4. uge'].map((t, i) => `<option value="${i}"${i === rep ? ' selected' : ''}>${t}</option>`).join('')}</select>
+    </label>
+    <div class="f" id="wdf">På disse ugedage
       <div class="chips">${DCHIP.map((c, i) => `<button data-w="${i + 1}">${c}</button>`).join('')}</div>
     </div>
     <label class="f" id="untilf">Gentag indtil (valgfrit)<input type="date" id="eu" value="${until}"></label>
@@ -315,9 +328,10 @@ function openEditor(o) {
   function sync() {
     $$('.seg button', el).forEach(b => b.classList.toggle('on', b.dataset.t === type));
     $$('.chips button', el).forEach(b => b.classList.toggle('on', wds.includes(+b.dataset.w)));
-    $('#untilf', el).style.display = wds.length ? '' : 'none';
+    $('#untilf', el).style.display = rep ? '' : 'none';
+    $('#wdf', el).style.display = rep ? '' : 'none';
     $('#endf', el).style.display = type === 'event' ? '' : 'none';
-    $('#dlbl', el).textContent = wds.length ? 'Starter' : 'Dato';
+    $('#dlbl', el).textContent = rep ? 'Starter' : 'Dato';
     const sn = $('#snext', el); if (sn) sn.style.display = type === 'todo' ? '' : 'none';
   }
   function preview() {
@@ -327,19 +341,25 @@ function openEditor(o) {
   sync(); preview();
   setTimeout(() => { if (!o.edit) inp.focus(); }, 60);
   inp.addEventListener('input', preview);
+  $('#erep', el).addEventListener('change', e => {
+    rep = +e.target.value;
+    if (rep && !wds.length) wds = [wdOf(dparse($('#ed', el).value || todayKey()))];
+    sync();
+  });
   function commit() {
     const t = applyCalc(inp.value.trim());
     if (!t) { inp.focus(); return false; }
     const d = $('#ed', el).value || todayKey(), tm = $('#etm', el).value, en = type === 'event' ? $('#ee', el).value : '', un = $('#eu', el).value;
     const editingSeries = o.edit && o.edit.kind === 'occ';
-    if (editingSeries && wds.length) {
-      Object.assign(src, { type, title: t, time: tm, end: en, weekdays: [...wds].sort(), start: d, until: un || null });
+    if (rep && !wds.length) wds = [wdOf(dparse(d))];
+    if (editingSeries && rep) {
+      Object.assign(src, { type, title: t, time: tm, end: en, weekdays: [...wds].sort(), every: rep, start: d, until: un || null });
     } else {
       if (o.edit) {
         if (o.edit.kind === 'item') S.items = S.items.filter(x => x.id !== src.id);
         else S.series = S.series.filter(x => x.id !== src.id);
       }
-      if (wds.length) S.series.push({ id: uid(), type, title: t, time: tm, end: en, weekdays: [...wds].sort(), start: d, until: un || null, skip: [], done: {} });
+      if (rep) S.series.push({ id: uid(), type, title: t, time: tm, end: en, weekdays: [...wds].sort(), every: rep, start: d, until: un || null, skip: [], done: {} });
       else {
         const item = { id: uid(), type, title: t, date: editingSeries ? o.edit.date : d, time: tm, end: en, done: false };
         if (o.edit && o.edit.kind === 'item') { item.id = src.id; item.done = src.done; }
@@ -418,6 +438,7 @@ function Ink(canvas, host, opts) {
     e.preventDefault(); e.stopPropagation();
     try { host.setPointerCapture(e.pointerId); } catch (_) {}
     const er = opts.erasing() || e.button === 5 || (e.buttons & 32) === 32;
+    opts.before && opts.before();
     cur = { id: e.pointerId, er, s: er ? null : { w: opts.width || 2.4, p: [] } };
     addPoint(e);
   };
@@ -430,7 +451,7 @@ function Ink(canvas, host, opts) {
   const up = e => {
     if (!cur || e.pointerId !== cur.id) return;
     if (cur.s && cur.s.p.length) opts.get().push(cur.s);
-    if (cur.s || cur.changed) opts.changed();
+    if ((cur.s && cur.s.p.length) || cur.changed) opts.changed(); else opts.unchanged && opts.unchanged();
     cur = null; opts.after && opts.after();
   };
   host.addEventListener('pointerdown', down, { capture: true });
@@ -452,21 +473,45 @@ function Ink(canvas, host, opts) {
 }
 
 // Håndskrift på ugeoversigten (pr. uge)
-let weekInk = [], weekInkKey = '', suppressClick = false, inkSaveT = 0;
+// Før kunne streger, der blev skrevet mens ugen blev indlæst, få den gemte håndskrift
+// til at blive overskrevet. Nu flettes de sammen, og der gemmes først når indlæsningen er færdig.
+let weekInk = [], weekInkKey = '', inkLoaded = false, suppressClick = false, inkQ = Promise.resolve(), undoStack = [];
 const wInkKey = () => 'ink:' + dkey(weekStart);
 async function loadWeekInk() {
-  const k = wInkKey(); weekInkKey = k; weekInk = [];
-  gridInk.draw();
-  try { const v = await idb.get(k); if (weekInkKey === k) { weekInk = v || []; gridInk.draw(); } } catch (e) {}
+  const k = wInkKey();
+  if (weekInkKey !== k) { weekInkKey = k; weekInk = []; undoStack = []; gridInk.draw(); }
+  inkLoaded = false;
+  const drawnBefore = weekInk.length, undoAt = undoStack.length;
+  await inkQ.catch(() => {});
+  let v;
+  try { v = (await idb.get(k)) || []; }
+  catch (e) { if (weekInkKey === k) toast('Håndskrift kunne ikke indlæses'); return; }
+  if (weekInkKey !== k) return;
+  const unsaved = weekInk.slice(drawnBefore); // tegnet under indlæsningen
+  if (JSON.stringify(v) !== JSON.stringify(weekInk.slice(0, drawnBefore))) {
+    // gemt håndskrift afviger fra den i hukommelsen: tilpas fortryd-historikken
+    undoStack = undoStack.slice(undoAt).map(u => v.concat(u.slice(drawnBefore)));
+    weekInk = v.concat(unsaved);
+  }
+  inkLoaded = true; gridInk.draw();
+  if (unsaved.length) saveWeekInk();
 }
 function saveWeekInk() {
-  const k = weekInkKey, data = weekInk;
-  clearTimeout(inkSaveT);
-  inkSaveT = setTimeout(() => { (data.length ? idb.set(k, data) : idb.del(k)).catch(() => {}); }, 300);
+  if (!inkLoaded) return; // gemmes, når indlæsningen er færdig
+  const k = weekInkKey, data = weekInk.slice();
+  inkQ = inkQ.catch(() => {}).then(() => data.length ? idb.set(k, data) : idb.del(k))
+    .then(() => bc && bc.postMessage({ ink: k }))
+    .catch(() => toast('Håndskrift kunne ikke gemmes'));
+}
+function undoInk() {
+  if (!undoStack.length) { toast('Intet at fortryde'); return; }
+  weekInk = undoStack.pop(); gridInk.draw(); saveWeekInk();
 }
 const gridInk = Ink($('#ink'), $('#grid'), {
   get: () => weekInk, set: v => { weekInk = v; },
   active: () => penMode, touchOk: () => false, erasing: () => eraserMode,
+  before: () => { undoStack.push(weekInk.slice()); if (undoStack.length > 60) undoStack.shift(); },
+  unchanged: () => undoStack.pop(),
   changed: saveWeekInk, after: () => { suppressClick = true; setTimeout(() => suppressClick = false, 400); }
 });
 
@@ -536,8 +581,10 @@ function openMenu() {
       if (!j.data || !Array.isArray(j.data.items)) throw 0;
       if (!confirm('Erstat alle nuværende data med sikkerhedskopien?')) return;
       S = { ...blank(), ...j.data }; save();
+      await inkQ.catch(() => {});
       await idb.clear(); for (const [k, v] of Object.entries(j.kv || {})) await idb.set(k, v);
-      render(); loadWeekInk(); closeSheet(); toast('Sikkerhedskopi indlæst');
+      weekInkKey = ''; weekInk = [];
+      render(); await loadWeekInk(); bc && bc.postMessage({ all: 1 }); closeSheet(); toast('Sikkerhedskopi indlæst');
     } catch (_) { alert('Filen kunne ikke læses som en Ugeplan-sikkerhedskopi.'); }
   });
   el.addEventListener('click', async e => {
@@ -550,15 +597,15 @@ function openMenu() {
       document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     }
     else if (m === 'imp') $('#impf', el).click();
-    else if (m === 'ink') { if (confirm('Ryd håndskriften i denne uge?')) { weekInk = []; gridInk.draw(); saveWeekInk(); closeSheet(); } }
-    else if (m === 'wipe') { if (confirm('Slet ALLE aftaler, to dos og håndskrift? Kan ikke fortrydes.')) { S = blank(); save(); await idb.clear().catch(() => {}); weekInk = []; gridInk.draw(); render(); closeSheet(); } }
+    else if (m === 'ink') { if (confirm('Ryd håndskriften i denne uge?')) { undoStack.push(weekInk.slice()); weekInk = []; gridInk.draw(); saveWeekInk(); closeSheet(); } }
+    else if (m === 'wipe') { if (confirm('Slet ALLE aftaler, to dos og håndskrift? Kan ikke fortrydes.')) { S = blank(); save(); await inkQ.catch(() => {}); await idb.clear().catch(() => {}); weekInk = []; undoStack = []; gridInk.draw(); render(); closeSheet(); } }
     else if (m === 'x') closeSheet();
   });
 }
 
 // ---------- hændelser ----------
 $('#rows').addEventListener('click', e => {
-  if (suppressClick) return;
+  if (suppressClick && e.pointerType !== 'touch') return; // klik fra pennen lige efter en streg
   const it = e.target.closest('.it');
   if (it) { if (e.target.closest('.bx')) toggleDone(it.dataset); else actions(it.dataset); return; }
   const c = e.target.closest('.cell');
@@ -569,13 +616,17 @@ $('#next').onclick = () => goWeek(addDays(weekStart, 7));
 $('#today').onclick = () => goWeek(new Date());
 $('#title').onclick = () => { const j = $('#jump'); j.value = dkey(weekStart); try { j.showPicker(); } catch (_) { j.focus(); j.click(); } };
 $('#jump').onchange = e => { if (e.target.value) goWeek(dparse(e.target.value)); };
-$('#pen').onclick = () => {
-  penMode = !penMode; eraserMode = false;
+function setPen(on, quiet) {
+  penMode = on; eraserMode = false;
+  try { localStorage.setItem('ugeplan.pen', on ? '1' : ''); } catch (_) {}
+  document.body.classList.toggle('pen', penMode);
   $('#pen').classList.toggle('on', penMode); $('#eraser').classList.remove('on');
-  $('#eraser').hidden = !penMode; $('#grid').classList.toggle('penmode', penMode);
-  toast(penMode ? 'Pen-tilstand: skriv med pennen' : 'Pen-tilstand slået fra');
-};
-$('#eraser').onclick = () => { eraserMode = !eraserMode; $('#eraser').classList.toggle('on', eraserMode); };
+  $('#eraser').hidden = $('#undo').hidden = !penMode; $('#grid').classList.toggle('penmode', penMode);
+  if (!quiet) toast(penMode ? 'Pen-tilstand: skriv med pennen' : 'Pen-tilstand slået fra');
+}
+$('#pen').onclick = () => setPen(!penMode);
+$('#eraser').onclick = () => { eraserMode = !eraserMode; $('#eraser').classList.toggle('on', eraserMode); toast(eraserMode ? 'Viskelæder til' : 'Viskelæder fra – pennen skriver'); };
+$('#undo').onclick = undoInk;
 $('#calc').onclick = openScratch;
 $('#menu').onclick = openMenu;
 
@@ -598,9 +649,21 @@ function tick() {
   }
 }
 setInterval(tick, 30000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
+// Er appen åben flere steder (fx i Chrome og som installeret app), hentes nyeste data,
+// når den kommer frem igen, så de to ikke overskriver hinanden.
+const bc = 'BroadcastChannel' in window ? new BroadcastChannel('ugeplan') : null;
+if (bc) bc.onmessage = e => {
+  const m = e.data || {};
+  if (m.all || m.data) { S = load(); render(); }
+  if (m.all || (m.ink && m.ink === weekInkKey)) loadWeekInk();
+};
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  tick(); S = load(); rollover(); render(); loadWeekInk();
+});
 
 // ---------- start ----------
 rollover(); render(); loadWeekInk();
+try { if (localStorage.getItem('ugeplan.pen')) setPen(true, true); } catch (_) {}
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});

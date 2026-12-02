@@ -46,7 +46,7 @@ header .sp{flex:1}
 .sheet h3{margin:0 0 10px;font-size:16px;font-weight:600;word-break:break-word}
 .sheet .sub{color:var(--dim);font-size:13px;margin:-6px 0 12px}
 .sheet .f{display:flex;flex-direction:column;gap:4px;margin-bottom:12px;font-size:12px;color:var(--dim)}
-.sheet .f input{width:100%;font-size:16px}
+.sheet .f input,.sheet .f select{width:100%;font-size:16px}
 .sheet .r{display:flex;gap:8px}
 .sheet .r>*{flex:1}
 .seg{display:flex;border:1px solid var(--line2);border-radius:8px;overflow:hidden;margin-bottom:12px}
@@ -81,3 +81,5 @@ header .sp{flex:1}
 .krow input{flex:1;font-size:18px}
 .krow .res{min-width:80px;text-align:right;font-size:20px;font-variant-numeric:tabular-nums}
 .toast{position:fixed;left:50%;top:calc(56px + env(safe-area-inset-top));transform:translateX(-50%);background:#fff;color:#000;padding:8px 14px;border-radius:8px;font-size:14px;z-index:20}
+body.pen #today{display:none}
+@media (max-width:380px){header button{min-width:30px;font-size:20px}#range{font-size:11px}}
