@@ -349,7 +349,7 @@ function actions(ds) {
   if (!src) return;
   const done = isItem ? src.done : !!(src.done && src.done[ds.date]);
   const tomorrow = dkey(addDays(dparse(ds.date), 1)), nextWeek = dkey(addDays(dparse(ds.date), 7));
-  const ym = ds.date.slice(0, 7);
+  const ym = ymAdd(ds.date.slice(0, 7), 1); // budgettet lægges for den kommende måned
   const work = src.type === 'work';
   const when = work ? ` · ${ct(src.time)}–${ct(src.end)} = ${fmtH(shiftHours(src))}${src.pause ? ` (pause ${src.pause} min)` : ''}`
     : (src.time ? ' · ' + src.time + (src.end ? '–' + src.end : '') : '');
