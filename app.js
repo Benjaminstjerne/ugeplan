@@ -47,6 +47,7 @@ const KEY = 'ugeplan.v1';
 const blank = () => ({
   items: [], series: [], tape: [], diaryDays: {},
   budget: { tmpl: { income: [], fixed: [] }, months: {} },
+  week: {}, meals: [], trainTmpl: { days: {}, from: null }, shop: { items: [], known: [] }, goals: {},
   settings: { rollover: true, penColor: '#ffffff', scratchPages: ['scratch'], scratchPage: 0 }
 });
 let S = load();
@@ -55,6 +56,8 @@ function normalize(s) {
   const out = { ...b, ...s, settings: { ...b.settings, ...(s.settings || {}) } };
   out.budget = { ...b.budget, ...(s.budget || {}) };
   out.budget.tmpl = { ...b.budget.tmpl, ...(out.budget.tmpl || {}) };
+  out.trainTmpl = { ...b.trainTmpl, ...(out.trainTmpl || {}) };
+  out.shop = { ...b.shop, ...(out.shop || {}) };
   if (!Array.isArray(out.settings.scratchPages) || !out.settings.scratchPages.length) out.settings.scratchPages = ['scratch'];
   return out;
 }
@@ -304,7 +307,7 @@ function render() {
     const d = addDays(weekStart, i), k = dkey(d), e = entriesFor(k);
     const ev = sortEvents(e.filter(x => x.type === 'event')), td = sortTodos(e.filter(x => x.type === 'todo')), wk = e.filter(x => x.type === 'work');
     const cls = (k === t ? ' today' : '') + (k < t ? ' past' : '');
-    const head = dayHead(d, k, wk) + monthTotalHtml(d);
+    const head = dayHead(d, k, wk) + planLine(d) + monthTotalHtml(d);
     if (i < 5) {
       h += `<div class="row${cls}">`
         + `<div class="cell" data-date="${k}" data-type="event">${head}${listHtml(ev)}</div>`
@@ -388,7 +391,7 @@ function actions(ds) {
 // Opret / rediger
 const REP_OPTS = ['Gentages ikke', 'Hver uge', 'Hver 2. uge', 'Hver 3. uge', 'Hver 4. uge', 'Sidste … i måneden (vælg dag)'];
 function openEditor(o) {
-  let type = o.type || 'todo', title = '', date = o.date || todayKey(), time = '', end = '', pause = '', wds = [], until = '', rep = 0;
+  let type = o.type || 'todo', title = o.title || '', date = o.date || todayKey(), time = '', end = '', pause = '', wds = [], until = '', rep = 0;
   let src = null;
   if (o.edit) {
     src = o.edit.kind === 'item' ? findItem(o.edit.id) : findSeries(o.edit.id);
@@ -870,6 +873,311 @@ function openTemplate(backTo) {
   });
 }
 
+// ---------- madplan, træning og indkøb (ugeside) ----------
+const wkKey = d => dkey(mondayOf(d));
+const ensureWeek = wk => S.week[wk] || (S.week[wk] = { meals: {} });
+// Træning: uger, du ikke har ændret, følger dit faste ugeskema (fra den uge, skemaet blev lavet)
+function trainFor(wk, wd) {
+  const w = S.week[wk];
+  if (w && w.train) return w.train[wd] || { t: '' };
+  const T = S.trainTmpl;
+  if (!T.from || wk < T.from) return { t: '' };
+  return { t: T.days[wd] || '' };
+}
+function touchTrain(wk) {
+  const w = ensureWeek(wk);
+  if (!w.train) {
+    const tr = {};
+    for (let i = 1; i <= 7; i++) { const t = trainFor(wk, i).t; if (t) tr[i] = { t, done: false }; }
+    w.train = tr;
+  }
+  return w.train;
+}
+function planLine(d) {
+  const wk = wkKey(d), wd = wdOf(d), w = S.week[wk], meal = w && w.meals && w.meals[wd], tr = trainFor(wk, wd);
+  const parts = [];
+  if (meal) parts.push(`Mad: <b>${esc(meal)}</b>`);
+  if (tr.t) parts.push(`<b>${esc(tr.t)}${tr.done ? ' ✓' : ''}</b>`);
+  return parts.length ? `<div class="gl" data-plan="${wk}">${parts.join(' · ')}</div>` : '';
+}
+const findDish = name => S.meals.find(m => m.name.toLowerCase() === name.trim().toLowerCase());
+function rememberDish(name) {
+  name = (name || '').trim(); if (!name || findDish(name)) return;
+  S.meals.unshift({ name, ing: '' });
+}
+function openWeekPlan(wk, tab) {
+  wk = wk || dkey(weekStart);
+  tab = tab || S.settings.weekTab || 'mad';
+  if (S.settings.weekTab !== tab) { S.settings.weekTab = tab; save(); }
+  const mon = dparse(wk);
+  const el = sheet(`
+    <div class="kbar"><button data-w="prev" aria-label="Forrige uge">‹</button><b class="dtitle">Uge ${isoWeek(addDays(mon, 3))} · ${rangeText(mon, addDays(mon, 6)).replace(/ \d{4}$/, '')}</b><button data-w="next" aria-label="Næste uge">›</button><button data-w="x">Luk</button></div>
+    <div class="tabs">${[['mad', 'Mad'], ['traening', 'Træning'], ['indkob', 'Indkøb']].map(([k, t]) => `<button data-tab="${k}" class="${k === tab ? 'on' : ''}">${t}</button>`).join('')}</div>
+    <div class="bwrap" id="wpbody"></div>`, { full: true, onClose: () => { save(); render(); } });
+  const body = $('#wpbody', el);
+  if (tab === 'mad') mealTab(body, wk); else if (tab === 'traening') trainTab(body, wk); else shopTab(body, wk);
+  el.addEventListener('click', e => {
+    const t = e.target.closest('[data-tab]'); if (t) { openWeekPlan(wk, t.dataset.tab); return; }
+    const b = e.target.closest('[data-w]'); if (!b) return;
+    if (b.dataset.w === 'x') closeSheet();
+    else openWeekPlan(dkey(addDays(mon, b.dataset.w === 'next' ? 7 : -7)), tab);
+  });
+}
+function mealTab(body, wk) {
+  const mon = dparse(wk), meals = () => (S.week[wk] && S.week[wk].meals) || {};
+  let editList = false;
+  body.innerHTML = [1, 2, 3, 4, 5, 6, 7].map(i => `<div class="drow"><div class="d"><b>${DSHORT[i - 1]}</b>${addDays(mon, i - 1).getDate()}.</div><input class="meal" data-wd="${i}" value="${esc(meals()[i] || '')}" placeholder="Hvad skal I spise?" autocomplete="off" enterkeyhint="next"></div>`).join('')
+    + `<div class="sect"><span id="chiplbl"></span><button class="lnk" id="editdish">Ret listen</button></div><div class="chipsrow" id="dishes"></div>`
+    + `<button class="btn" id="ing" style="width:100%">+ Ingredienser til indkøb</button>`;
+  const inputs = $$('.meal', body);
+  let target = (inputs.find(x => !x.value) || inputs[0]).dataset.wd;
+  const setMeal = (wd, v) => { const m = ensureWeek(wk).meals; v = v.trim(); if (v) m[wd] = v; else delete m[wd]; save(); };
+  const chips = () => {
+    $('#chiplbl', body).textContent = editList ? 'Tryk × for at fjerne en ret' : `Dine retter – tryk for at sætte på ${DSHORT[target - 1]}`;
+    $('#editdish', body).textContent = editList ? 'Færdig' : 'Ret listen';
+    $('#dishes', body).innerHTML = S.meals.map((m, i) => `<button class="chip" data-dish="${i}">${esc(m.name)}${editList ? ' <span class="x">×</span>' : ''}</button>`).join('')
+      || '<span class="hint" style="margin:0">Retter, du skriver, bliver gemt her.</span>';
+  };
+  chips();
+  body.addEventListener('focusin', e => { if (e.target.classList.contains('meal')) { target = e.target.dataset.wd; chips(); } });
+  body.addEventListener('input', e => { if (e.target.classList.contains('meal')) setMeal(e.target.dataset.wd, e.target.value); });
+  body.addEventListener('change', e => { if (e.target.classList.contains('meal')) { rememberDish(e.target.value); save(); chips(); } });
+  body.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && e.target.classList.contains('meal')) { e.preventDefault(); const n = inputs[+e.target.dataset.wd]; if (n) n.focus(); else e.target.blur(); }
+  });
+  body.addEventListener('click', e => {
+    if (e.target.closest('#editdish')) { editList = !editList; chips(); return; }
+    if (e.target.closest('#ing')) { openIngredients(wk); return; }
+    const c = e.target.closest('[data-dish]'); if (!c) return;
+    const i = +c.dataset.dish;
+    if (editList) { S.meals.splice(i, 1); save(); chips(); return; }
+    const inp = inputs[target - 1]; inp.value = S.meals[i].name; setMeal(target, inp.value);
+    const m = S.meals.splice(i, 1)[0]; S.meals.unshift(m); save(); // senest brugte først
+    const next = inputs.find(x => !x.value); if (next) target = next.dataset.wd;
+    chips();
+  });
+}
+function openIngredients(wk) {
+  const m = (S.week[wk] && S.week[wk].meals) || {};
+  const names = [...new Set(Object.keys(m).sort().map(k => m[k]))];
+  names.forEach(rememberDish); save();
+  const el = sheet(`
+    <div class="kbar"><button data-i="back" aria-label="Tilbage">‹</button><b class="dtitle">Ingredienser</b><button data-i="x">Luk</button></div>
+    <div class="bwrap">
+      ${names.length ? names.map(n => `<label class="ingrow"><input type="checkbox" class="inc" checked data-n="${esc(n)}"><div><b>${esc(n)}</b><input class="ingin" data-n="${esc(n)}" value="${esc(findDish(n).ing || '')}" placeholder="fx pasta, tomater, ost" autocomplete="off"></div></label>`).join('')
+        : '<p class="hint">Der er ingen retter på madplanen i denne uge endnu.</p>'}
+      <p class="hint">Ingredienserne huskes for hver ret, så du kun skal skrive dem én gang. Adskil med komma.</p>
+      ${names.length ? '<button class="btn pri" data-i="add" style="width:100%">Læg på indkøbslisten</button>' : ''}
+    </div>`, { full: true });
+  el.addEventListener('input', e => { if (e.target.classList.contains('ingin')) { findDish(e.target.dataset.n).ing = e.target.value; save(); } });
+  el.addEventListener('click', e => {
+    const b = e.target.closest('[data-i]'); if (!b) return;
+    if (b.dataset.i === 'x') closeSheet();
+    else if (b.dataset.i === 'back') openWeekPlan(wk, 'mad');
+    else {
+      let n = 0;
+      for (const c of $$('.inc', el)) if (c.checked) for (const x of (findDish(c.dataset.n).ing || '').split(/[,;\n]/)) { const p = parseEntry(x); if (p) { addShop(p.name, p.qty); n++; } }
+      save(); toast(n ? `${n} varer lagt på indkøbslisten` : 'Skriv ingredienser først'); if (n) openWeekPlan(wk, 'indkob');
+    }
+  });
+}
+function trainTab(body, wk) {
+  const mon = dparse(wk);
+  const draw = () => {
+    let planned = 0, done = 0;
+    const rows = [1, 2, 3, 4, 5, 6, 7].map(i => {
+      const r = trainFor(wk, i); if (r.t) { planned++; if (r.done) done++; }
+      return `<div class="trow"><div class="d"><b>${DSHORT[i - 1]}</b>${addDays(mon, i - 1).getDate()}.</div><button class="ck${r.done ? ' on' : ''}" data-ck="${i}" ${r.t ? '' : 'disabled'} aria-label="Gennemført">${r.done ? '✓' : ''}</button><input class="tin" data-wd="${i}" value="${esc(r.t)}" placeholder="Hvile" autocomplete="off"></div>`;
+    }).join('');
+    const touched = S.week[wk] && S.week[wk].train;
+    body.innerHTML = `<div class="big"><span>Træning denne uge</span><b id="tcount">${done} / ${planned}</b></div>${rows}
+      <div class="btns" style="margin-top:14px"><button class="btn" id="ttmpl">Rediger fast ugeskema</button>${touched && S.trainTmpl.from ? '<button class="btn" id="treset">Brug fast skema igen</button>' : ''}</div>
+      <p class="hint">Det faste ugeskema fylder automatisk hver ny uge ud. Ændrer du noget her, gælder det kun denne uge.</p>`;
+  };
+  draw();
+  const count = () => { let p = 0, d = 0; for (let i = 1; i <= 7; i++) { const r = trainFor(wk, i); if (r.t) { p++; if (r.done) d++; } } $('#tcount', body).textContent = `${d} / ${p}`; };
+  body.addEventListener('input', e => {
+    if (!e.target.classList.contains('tin')) return;
+    const tr = touchTrain(wk), wd = e.target.dataset.wd, v = e.target.value.trim();
+    if (v) tr[wd] = { t: v, done: !!(tr[wd] && tr[wd].done) }; else delete tr[wd];
+    const ck = $(`[data-ck="${wd}"]`, body); ck.disabled = !v; if (!v) { ck.classList.remove('on'); ck.textContent = ''; }
+    save(); count();
+  });
+  body.addEventListener('click', e => {
+    const ck = e.target.closest('[data-ck]');
+    if (ck) { const tr = touchTrain(wk), r = tr[ck.dataset.ck]; if (!r) return; r.done = !r.done; ck.classList.toggle('on', r.done); ck.textContent = r.done ? '✓' : ''; save(); count(); return; }
+    if (e.target.closest('#ttmpl')) openTrainTmpl(wk);
+    if (e.target.closest('#treset')) { if (confirm('Erstat denne uges træning med dit faste ugeskema?')) { delete S.week[wk].train; save(); draw(); } }
+  });
+}
+function openTrainTmpl(wk) {
+  const T = S.trainTmpl;
+  const el = sheet(`
+    <div class="kbar"><button data-t="back" aria-label="Tilbage">‹</button><b class="dtitle">Fast ugeskema</b><button data-t="x">Luk</button></div>
+    <div class="bwrap">
+      ${[1, 2, 3, 4, 5, 6, 7].map(i => `<div class="drow"><div class="d"><b>${DSHORT[i - 1]}</b></div><input class="tt" data-wd="${i}" value="${esc(T.days[i] || '')}" placeholder="Hvile" autocomplete="off"></div>`).join('')}
+      <p class="hint">Fx man styrke, ons løb 5 km, fre yoga. Skemaet bruges fra denne uge og frem – uger, du selv har ændret, bliver ikke rørt.</p>
+    </div>`, { full: true });
+  el.addEventListener('input', e => {
+    if (!e.target.classList.contains('tt')) return;
+    const v = e.target.value.trim(); if (v) T.days[e.target.dataset.wd] = v; else delete T.days[e.target.dataset.wd];
+    if (!T.from) T.from = wkKey(new Date()) < wk ? wkKey(new Date()) : wk;
+    save();
+  });
+  el.addEventListener('click', e => {
+    const b = e.target.closest('[data-t]'); if (!b) return;
+    if (b.dataset.t === 'x') closeSheet(); else openWeekPlan(wk, 'traening');
+  });
+}
+// Indkøb: én fælles liste + "mine varer", som husker alt, du nogensinde har skrevet
+function parseEntry(s) {
+  s = String(s || '').trim(); if (!s) return null;
+  let m = /^(\d+)\s*(?:x|stk\.?)?\s+(.+)$/i.exec(s); if (m) return { name: m[2].trim(), qty: +m[1] };
+  m = /^(.+?)\s+(?:x\s*)?(\d+)\s*(?:stk\.?)?$/i.exec(s); if (m) return { name: m[1].trim(), qty: +m[2] };
+  return { name: s, qty: 1 };
+}
+const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+const knownName = n => S.shop.known.find(k => k.toLowerCase() === n.toLowerCase());
+function addShop(name, qty) {
+  name = name.trim(); if (!name) return;
+  qty = Math.max(1, qty || 1);
+  const known = knownName(name); if (!known) S.shop.known.push(cap(name));
+  const nm = known || cap(name);
+  const ex = S.shop.items.find(i => i.name.toLowerCase() === nm.toLowerCase());
+  if (ex && !ex.done) ex.qty = (ex.qty || 1) + qty;
+  else if (ex) { ex.done = false; ex.qty = qty; S.shop.items = S.shop.items.filter(i => i !== ex).concat(ex); }
+  else S.shop.items.push({ id: uid(), name: nm, qty, done: false });
+}
+function shopTab(body, wk) {
+  body.innerHTML = `<input id="sin" class="sin" placeholder="Tilføj vare… (fx 2 havremælk)" autocomplete="off" enterkeyhint="done"><div class="sugg" id="sugg" hidden></div><div id="slists"></div>`;
+  const sin = $('#sin', body), sugg = $('#sugg', body), lists = $('#slists', body);
+  const row = i => `<div class="irow${i.done ? ' done' : ''}" data-id="${i.id}"><button class="ck${i.done ? ' on' : ''}" data-s="ck" aria-label="Købt">${i.done ? '✓' : ''}</button><span class="nm">${esc(i.name)}</span>`
+    + (i.done ? '' : `<span class="qty"><button data-s="dec" aria-label="Færre">${(i.qty || 1) > 1 ? '−' : '×'}</button><b>${i.qty || 1}</b><button data-s="inc" aria-label="Flere">+</button></span>`) + `</div>`;
+  const draw = () => {
+    const todo = S.shop.items.filter(i => !i.done), done = S.shop.items.filter(i => i.done);
+    lists.innerHTML = `<div class="sect">Skal købes <b>${todo.length}</b></div>${todo.map(row).join('') || '<p class="hint" style="margin:4px 0">Listen er tom.</p>'}`
+      + (done.length ? `<div class="sect">I kurven</div>${done.map(row).join('')}` : '')
+      + `<div class="btns" style="margin-top:12px">${done.length ? '<button class="btn" data-s="clr">Ryd købte</button>' : ''}<button class="btn" data-s="known">Mine varer (${S.shop.known.length})</button></div>`;
+  };
+  const suggest = () => {
+    const p = parseEntry(sin.value); if (!p) { sugg.hidden = true; return; }
+    const q = p.name.toLowerCase(), on = new Set(S.shop.items.filter(i => !i.done).map(i => i.name.toLowerCase()));
+    const starts = S.shop.known.filter(k => k.toLowerCase().startsWith(q)), inc = S.shop.known.filter(k => !k.toLowerCase().startsWith(q) && k.toLowerCase().includes(q));
+    const hits = starts.concat(inc).slice(0, 6);
+    const hl = k => { const i = k.toLowerCase().indexOf(q); return esc(k.slice(0, i)) + '<u>' + esc(k.slice(i, i + q.length)) + '</u>' + esc(k.slice(i + q.length)); };
+    sugg.innerHTML = hits.map(k => `<div data-k="${esc(k)}">${hl(k)}${on.has(k.toLowerCase()) ? ' <span class="onl">på listen</span>' : ''}</div>`).join('')
+      + (knownName(p.name) ? '' : `<div data-new="1">+ Tilføj "${esc(p.name)}" som ny vare</div>`);
+    sugg.hidden = false;
+  };
+  const add = name => { const p = parseEntry(sin.value); addShop(name || p.name, p ? p.qty : 1); save(); sin.value = ''; sugg.hidden = true; draw(); sin.focus(); };
+  draw();
+  sin.addEventListener('input', suggest);
+  sin.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); if (parseEntry(sin.value)) add(); } });
+  sugg.addEventListener('mousedown', e => e.preventDefault()); // behold tastaturet
+  sugg.addEventListener('click', e => { const k = e.target.closest('[data-k]'); if (k) add(k.dataset.k); else if (e.target.closest('[data-new]')) add(); });
+  lists.addEventListener('click', e => {
+    const b = e.target.closest('[data-s]'); if (!b) return;
+    const r = b.closest('.irow'), it = r && S.shop.items.find(i => i.id === r.dataset.id), a = b.dataset.s;
+    if (a === 'ck') { it.done = !it.done; }
+    else if (a === 'inc') it.qty = (it.qty || 1) + 1;
+    else if (a === 'dec') { if ((it.qty || 1) > 1) it.qty--; else S.shop.items = S.shop.items.filter(i => i !== it); }
+    else if (a === 'clr') S.shop.items = S.shop.items.filter(i => !i.done);
+    else if (a === 'known') { openKnown(wk); return; }
+    save(); draw();
+  });
+}
+function openKnown(wk) {
+  const el = sheet(`
+    <div class="kbar"><button data-k="back" aria-label="Tilbage">‹</button><b class="dtitle">Mine varer</b><button data-k="x">Luk</button></div>
+    <div class="bwrap"><input id="kn" class="sin" placeholder="Ny vare til listen…" autocomplete="off" enterkeyhint="done"><div id="klist"></div>
+    <p class="hint">Tryk + for at lægge en vare på indkøbslisten. × fjerner den fra dine varer (ikke fra indkøbslisten).</p></div>`, { full: true });
+  const draw = () => {
+    const on = new Set(S.shop.items.filter(i => !i.done).map(i => i.name.toLowerCase()));
+    $('#klist', el).innerHTML = [...S.shop.known].sort((a, b) => a.localeCompare(b, 'da')).map(k => `<div class="irow" data-k="${esc(k)}"><span class="nm">${esc(k)}${on.has(k.toLowerCase()) ? ' <span class="onl">på listen</span>' : ''}</span><span class="qty"><button data-a="del" aria-label="Fjern">×</button><button data-a="add" aria-label="Læg på listen">+</button></span></div>`).join('');
+  };
+  draw();
+  $('#kn', el).addEventListener('keydown', e => {
+    if (e.key !== 'Enter') return; e.preventDefault();
+    const v = e.target.value.trim(); if (v && !knownName(v)) { S.shop.known.push(cap(v)); save(); } e.target.value = ''; draw();
+  });
+  el.addEventListener('click', e => {
+    const b = e.target.closest('[data-k=back],[data-k=x]');
+    if (b) { if (b.dataset.k === 'x') closeSheet(); else openWeekPlan(wk, 'indkob'); return; }
+    const a = e.target.closest('[data-a]'); if (!a) return;
+    const k = a.closest('.irow').dataset.k;
+    if (a.dataset.a === 'add') { addShop(k, 1); toast(k + ' lagt på listen'); }
+    else S.shop.known = S.shop.known.filter(x => x !== k);
+    save(); draw();
+  });
+}
+
+// ---------- mål (9×9) ----------
+// Hovedmål i midten, 8 delmål rundt om, og 8 skridt til hvert delmål i de ydre felter.
+const goalYearDefault = () => { const d = new Date(); return d.getMonth() === 11 ? d.getFullYear() + 1 : d.getFullYear(); };
+function goalCell(y, b, c) {
+  const g = S.goals[y]; if (!g) return {};
+  if (b === 4 && c !== 4) return g.cells[`${c}-4`] || {}; // midterfeltets ring = delmålene
+  return g.cells[`${b}-${c}`] || {};
+}
+function openGoals(y) {
+  y = y || S.settings.goalYear || goalYearDefault();
+  let cells = '', filled = 0, done = 0;
+  for (let b = 0; b < 9; b++) {
+    cells += '<div class="gblock">';
+    for (let c = 0; c < 9; c++) {
+      const x = goalCell(y, b, c), main = b === 4 && c === 4, sub = !main && (b === 4 || c === 4), step = !main && !sub;
+      if (step && x.t) { filled++; if (x.done) done++; }
+      const ph = main ? 'Dit mål' : sub ? 'delmål' : '';
+      const cls = ['gc', main ? 'main' : sub ? 'sub' : 'step', x.t ? '' : 'empty', step && x.done ? 'done' : ''].join(' ');
+      cells += `<button class="${cls}" data-b="${b}" data-c="${c}">${x.t ? esc(x.t) : ph}</button>`;
+    }
+    cells += '</div>';
+  }
+  const el = sheet(`
+    <div class="kbar"><button data-g="prev" aria-label="Forrige år">‹</button><b class="dtitle">Mål ${y}</b><button data-g="next" aria-label="Næste år">›</button><button data-g="x">Luk</button></div>
+    <div class="bwrap">
+      <div class="ggrid" lang="da">${cells}</div>
+      <div class="bsumbox" style="margin-top:12px"><div class="rest"><span>Skridt gjort</span><b>${done} / ${filled || 64}</b></div></div>
+      <p class="hint" style="margin-top:4px">Skriv dit mål i midten og 8 delmål rundt om det (fx søvn, penge, bevægelse). Hvert delmål bliver gentaget i midten af sin egen blok, hvor du skriver 8 små, konkrete skridt. Tryk på et felt for at skrive, markere det som gjort eller gøre det til en to do.</p>
+    </div>`, { full: true });
+  if (S.settings.goalYear !== y) { S.settings.goalYear = y; save(); }
+  el.addEventListener('click', e => {
+    const g = e.target.closest('[data-g]');
+    if (g) { if (g.dataset.g === 'x') closeSheet(); else openGoals(y + (g.dataset.g === 'next' ? 1 : -1)); return; }
+    const c = e.target.closest('.gc'); if (c) openGoalCell(y, +c.dataset.b, +c.dataset.c);
+  });
+}
+function openGoalCell(y, b, c) {
+  if (b === 4 && c !== 4) [b, c] = [c, 4]; // delmål redigeres ét sted
+  const main = b === 4 && c === 4, sub = !main && c === 4;
+  const g = S.goals[y] || { cells: {} }, key = `${b}-${c}`, x = g.cells[key] || {};
+  const parent = !main && !sub ? (g.cells[`${b}-4`] || {}).t : '';
+  const el = sheet(`
+    <h3>${main ? 'Dit mål for ' + y : sub ? 'Delmål' : 'Skridt'}</h3>
+    ${parent ? `<div class="sub">Delmål: ${esc(parent)}</div>` : (!main && !sub ? '<div class="sub">Skriv først et delmål i midten af blokken.</div>' : '')}
+    <div class="f"><input id="gt" value="${esc(x.t || '')}" placeholder="${main ? 'Fx mit bedste år' : sub ? 'Fx søvn, penge, bevægelse' : 'Fx 10.000 skridt, læs i sengen'}" autocomplete="off" enterkeyhint="done"></div>
+    <div class="col">
+      ${!main && !sub ? `<button class="btn${x.done ? '' : ' pri'}" data-a="done">${x.done ? 'Markér som ikke gjort' : '✓ Gjort / blevet en vane'}</button>` : ''}
+      ${!main ? '<button class="btn" data-a="todo">Gør til to do eller gentagelse</button>' : ''}
+      <div class="btns"><button class="btn" data-a="back">Tilbage</button><button class="btn pri" data-a="save">Gem</button></div>
+    </div>`);
+  const inp = $('#gt', el);
+  setTimeout(() => { if (!x.t) inp.focus(); }, 60);
+  const store = () => {
+    const v = inp.value.trim(); S.goals[y] = g;
+    if (v) g.cells[key] = { ...x, t: v }; else delete g.cells[key];
+    save();
+  };
+  inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); store(); openGoals(y); } });
+  el.addEventListener('click', e => {
+    const a = e.target.closest('[data-a]'); if (!a) return;
+    if (a.dataset.a === 'save') { store(); openGoals(y); }
+    else if (a.dataset.a === 'back') openGoals(y);
+    else if (a.dataset.a === 'done') { store(); if (g.cells[key]) { g.cells[key].done = !x.done; save(); } openGoals(y); }
+    else if (a.dataset.a === 'todo') { store(); if (inp.value.trim()) openEditor({ type: 'todo', title: inp.value.trim() }); }
+  });
+}
+
 // ---------- arbejdstimer: oversigt ----------
 function openHours(ym) {
   ym = ym || ymOf(new Date());
@@ -900,7 +1208,7 @@ function openHours(ym) {
 }
 
 // ---------- sikkerhedskopier ----------
-const hasData = () => S.items.length > 0 || S.series.some(s => s.link !== 'budget') || Object.keys(S.diaryDays).length > 0;
+const hasData = () => S.items.length > 0 || S.shop.items.length > 0 || Object.keys(S.week).length > 0 || Object.keys(S.goals).length > 0 || S.series.some(s => s.link !== 'budget') || Object.keys(S.diaryDays).length > 0;
 async function exportFile() {
   await inkQ.catch(() => {});
   const kv = await idb.data().catch(() => ({}));
@@ -979,6 +1287,8 @@ function openMenu() {
       <button class="btn" data-m="budget">Budget</button>
       <button class="btn" data-m="tmpl">Faste udgifter og indtægter</button>
       <button class="btn" data-m="hours">Arbejdstimer</button>
+      <button class="btn" data-m="plan">Madplan, træning og indkøb</button>
+      <button class="btn" data-m="goals">Mål (9×9)</button>
       <button class="btn" data-m="diary">Dagbog for i dag</button>
     </div>
     <label class="tog">Flyt ufærdige to dos til i dag automatisk<input type="checkbox" id="roll" ${S.settings.rollover ? 'checked' : ''}></label>
@@ -1014,6 +1324,8 @@ function openMenu() {
     else if (m === 'tmpl') openTemplate();
     else if (m === 'hours') openHours();
     else if (m === 'diary') openDiary(todayKey());
+    else if (m === 'plan') openWeekPlan();
+    else if (m === 'goals') openGoals();
     else if (m === 'ink') { if (confirm('Ryd håndskriften i denne uge? (kan fortrydes med ↶)')) { undoStack.push(weekInk.slice()); weekInk = []; gridInk.draw(); saveWeekInk(); closeSheet(); } }
     else if (m === 'wipe') {
       if (!confirm('Slet ALLE aftaler, to dos, budget, dagbog, håndskrift og automatiske kopier? Kan ikke fortrydes.')) return;
@@ -1030,6 +1342,7 @@ $('#rows').addEventListener('click', e => {
   const mt = e.target.closest('[data-hours]'); if (mt) { openHours(mt.dataset.hours); return; }
   const it = e.target.closest('.it,.wk');
   if (it) { if (e.target.closest('.bx')) toggleDone(it.dataset); else actions(it.dataset); return; }
+  const pl = e.target.closest('[data-plan]'); if (pl) { openWeekPlan(pl.dataset.plan); return; }
   const dl = e.target.closest('[data-diary]'); if (dl) { openDiary(dl.dataset.diary); return; }
   const c = e.target.closest('.cell');
   if (c) openEditor({ date: c.dataset.date, type: c.dataset.type });
@@ -1037,7 +1350,8 @@ $('#rows').addEventListener('click', e => {
 $('#prev').onclick = () => goWeek(addDays(weekStart, -7));
 $('#next').onclick = () => goWeek(addDays(weekStart, 7));
 $('#today').onclick = () => goWeek(new Date());
-$('#title').onclick = () => { const j = $('#jump'); j.value = dkey(weekStart); try { j.showPicker(); } catch (_) { j.focus(); j.click(); } };
+$('#wk').onclick = e => { e.stopPropagation(); openWeekPlan(); };
+$('#range').onclick = () => { const j = $('#jump'); j.value = dkey(weekStart); try { j.showPicker(); } catch (_) { j.focus(); j.click(); } };
 $('#jump').onchange = e => { if (e.target.value) goWeek(dparse(e.target.value)); };
 function setPen(on, quiet) {
   penMode = on; eraserMode = false;
