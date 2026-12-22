@@ -354,6 +354,7 @@ function actions(ds) {
   const tomorrow = dkey(addDays(dparse(ds.date), 1)), nextWeek = dkey(addDays(dparse(ds.date), 7));
   const ym = ymAdd(ds.date.slice(0, 7), 1); // budgettet lægges for den kommende måned
   const work = src.type === 'work';
+  const gid = typeof src.link === 'string' && src.link.startsWith('goal:') ? src.link.slice(5) : null, gok = gid && goalExists(gid);
   const when = work ? ` · ${ct(src.time)}–${ct(src.end)} = ${fmtH(shiftHours(src))}${src.pause ? ` (pause ${src.pause} min)` : ''}`
     : (src.time ? ' · ' + src.time + (src.end ? '–' + src.end : '') : '');
   const el = sheet(`
@@ -361,6 +362,7 @@ function actions(ds) {
     <div class="sub">${shortDate(ds.date)}${when}${!isItem ? ' · ' + repText(src) : ''}</div>
     <div class="col">
       ${src.link === 'budget' ? `<button class="btn pri" data-a="budget">Åbn budget for ${monthName(ym)}</button>` : ''}
+      ${gok ? `<button class="btn pri" data-a="goal">Åbn tavlen: ${esc(goalTitle(gid))}</button>` : ''}
       ${src.type === 'todo' ? `<button class="btn${src.link ? '' : ' pri'}" data-a="done">${done ? 'Markér som ikke færdig' : '✓ Færdig'}</button>` : ''}
       <div class="f">${work ? 'Flyt' : 'Udsæt'}${!isItem ? ' (kun denne gang)' : ''}
         <div class="btns"><button class="btn" data-a="mv" data-d="${tomorrow}">I morgen</button><button class="btn" data-a="mv" data-d="${nextWeek}">Om en uge</button></div>
@@ -378,6 +380,7 @@ function actions(ds) {
     const a = b.dataset.a;
     if (a === 'done') { toggleDone(ds); closeSheet(); }
     else if (a === 'budget') openBudget(ym);
+    else if (a === 'goal') openGoals(isYearId(gid) ? +gid : gid);
     else if (a === 'mv') { moveEntry(ds, b.dataset.d); closeSheet(); }
     else if (a === 'mvpick') { moveEntry(ds, $('#mvd', el).value, $('#mvt', el).value); closeSheet(); }
     else if (a === 'edit') openEditor({ edit: ds });
@@ -467,7 +470,7 @@ function openEditor(o) {
     if (editingSeries && rep) {
       Object.assign(src, { type, title: t, time: tm, end: en, pause: pz || undefined }, repFields);
     } else {
-      const link = src && src.link;
+      const link = src ? src.link : o.link;
       if (o.edit) {
         if (o.edit.kind === 'item') S.items = S.items.filter(x => x.id !== src.id);
         else S.series = S.series.filter(x => x.id !== src.id);
@@ -1119,41 +1122,119 @@ function goalCell(y, b, c) {
   if (b === 4 && c !== 4) return g.cells[`${c}-4`] || {}; // midterfeltets ring = delmålene
   return g.cells[`${b}-${c}`] || {};
 }
+// Års-tavler har årstallet som nøgle; ekstra tavler har nøglen 'b-…' og en titel.
+const isYearId = id => /^\d{4}$/.test(String(id));
+const goalTitle = id => isYearId(id) ? 'Mål ' + id : ((S.goals[id] || {}).title || 'Mål');
+const goalExists = id => isYearId(id) || !!S.goals[id];
+function goalStats(id) {
+  const g = S.goals[id]; let filled = 0, done = 0;
+  if (g && g.cells) for (const [k, x] of Object.entries(g.cells)) {
+    const [b, c] = k.split('-').map(Number);
+    if (b !== 4 && c !== 4 && x && x.t) { filled++; if (x.done) done++; }
+  }
+  return { filled, done };
+}
 function openGoals(y) {
-  y = y || S.settings.goalYear || goalYearDefault();
-  let cells = '', filled = 0, done = 0;
+  if (y == null) { const l = S.settings.goalLast; y = l && !isYearId(l) && S.goals[l] ? l : (S.settings.goalYear || goalYearDefault()); }
+  const yr = isYearId(y);
+  if (yr) y = +y; else if (!S.goals[y]) return openBoards();
+  let cells = '';
   for (let b = 0; b < 9; b++) {
     cells += '<div class="gblock">';
     for (let c = 0; c < 9; c++) {
       const x = goalCell(y, b, c), main = b === 4 && c === 4, sub = !main && (b === 4 || c === 4), step = !main && !sub;
-      if (step && x.t) { filled++; if (x.done) done++; }
       const ph = main ? 'Dit mål' : sub ? 'delmål' : '';
       const cls = ['gc', main ? 'main' : sub ? 'sub' : 'step', x.t ? '' : 'empty', step && x.done ? 'done' : ''].join(' ');
       cells += `<button class="${cls}" data-b="${b}" data-c="${c}">${x.t ? esc(x.t) : ph}</button>`;
     }
     cells += '</div>';
   }
+  const { filled, done } = goalStats(y);
+  const bar = yr
+    ? `<button data-g="prev" aria-label="Forrige år">‹</button><b class="dtitle">Mål ${y}</b><button data-g="next" aria-label="Næste år">›</button>`
+    : `<button data-g="list" aria-label="Alle tavler">‹</button><b class="dtitle">${esc(goalTitle(y))}</b>`;
   const el = sheet(`
-    <div class="kbar"><button data-g="prev" aria-label="Forrige år">‹</button><b class="dtitle">Mål ${y}</b><button data-g="next" aria-label="Næste år">›</button><button data-g="x">Luk</button></div>
+    <div class="kbar">${bar}<button data-g="x">Luk</button></div>
     <div class="bwrap">
       <div class="ggrid" lang="da">${cells}</div>
       <div class="bsumbox" style="margin-top:12px"><div class="rest"><span>Skridt gjort</span><b>${done} / ${filled || 64}</b></div></div>
-      <p class="hint" style="margin-top:4px">Skriv dit mål i midten og 8 delmål rundt om det (fx søvn, penge, bevægelse). Hvert delmål bliver gentaget i midten af sin egen blok, hvor du skriver 8 små, konkrete skridt. Tryk på et felt for at skrive, markere det som gjort eller gøre det til en to do.</p>
+      <div class="btns" style="margin-top:10px">
+        <button class="btn" data-g="list">Alle tavler</button>
+        <button class="btn" data-g="cal">Læg i kalenderen</button>
+      </div>
+      ${yr ? '' : '<div class="btns" style="margin-top:8px"><button class="btn" data-g="ren">Omdøb</button><button class="btn warn" data-g="del">Slet tavle</button></div>'}
+      <p class="hint" style="margin-top:8px">Skriv dit mål i midten og 8 delmål rundt om det (fx søvn, penge, bevægelse). Hvert delmål bliver gentaget i midten af sin egen blok, hvor du skriver 8 små, konkrete skridt. Tryk på et felt for at skrive, markere det som gjort eller gøre det til en to do. „Læg i kalenderen“ laver en to do, der åbner tavlen.</p>
     </div>`, { full: true });
-  if (S.settings.goalYear !== y) { S.settings.goalYear = y; save(); }
+  const last = String(y);
+  if ((yr && S.settings.goalYear !== y) || S.settings.goalLast !== last) { if (yr) S.settings.goalYear = y; S.settings.goalLast = last; save(); }
   el.addEventListener('click', e => {
     const g = e.target.closest('[data-g]');
-    if (g) { if (g.dataset.g === 'x') closeSheet(); else openGoals(y + (g.dataset.g === 'next' ? 1 : -1)); return; }
+    if (g) {
+      const a = g.dataset.g;
+      if (a === 'x') closeSheet();
+      else if (a === 'prev' || a === 'next') openGoals(y + (a === 'next' ? 1 : -1));
+      else if (a === 'list') openBoards();
+      else if (a === 'cal') {
+        const m = (goalCell(y, 4, 4).t || '').trim();
+        openEditor({ type: 'todo', title: yr ? (m || 'Mål ' + y) : goalTitle(y), link: 'goal:' + y });
+      }
+      else if (a === 'ren') openBoardName(y);
+      else if (a === 'del') {
+        if (confirm(`Slet tavlen „${goalTitle(y)}“? Det kan ikke fortrydes.`)) {
+          delete S.goals[y]; if (S.settings.goalLast === last) S.settings.goalLast = null; save(); openBoards();
+        }
+      }
+      return;
+    }
     const c = e.target.closest('.gc'); if (c) openGoalCell(y, +c.dataset.b, +c.dataset.c);
+  });
+}
+function openBoards() {
+  const years = Object.keys(S.goals).filter(isYearId).map(Number), cur = goalYearDefault();
+  if (!years.includes(cur)) years.push(cur);
+  years.sort((a, b) => b - a);
+  const others = Object.keys(S.goals).filter(k => !isYearId(k)).sort((a, b) => (S.goals[b].created || 0) - (S.goals[a].created || 0));
+  const row = id => { const { filled, done } = goalStats(id); return `<button class="btn brow" data-o="${esc(String(id))}"><span>${esc(goalTitle(id))}</span><b>${filled ? done + ' / ' + filled : ''}</b></button>`; };
+  const el = sheet(`
+    <div class="kbar"><b class="dtitle">Mål (9×9)</b><button data-o="x">Luk</button></div>
+    <div class="bwrap">
+      <div class="sect">År</div>
+      <div class="col">${years.map(row).join('')}</div>
+      <div class="sect" style="margin-top:16px">Andre tavler</div>
+      <div class="col">${others.map(row).join('') || '<p class="hint">Fx et projekt, en flytning, en rejse eller et fokus for en måned.</p>'}</div>
+      <button class="btn pri" data-o="new" style="margin-top:12px;width:100%">+ Ny tavle</button>
+    </div>`, { full: true });
+  el.addEventListener('click', e => {
+    const b = e.target.closest('[data-o]'); if (!b) return;
+    const o = b.dataset.o;
+    if (o === 'x') closeSheet(); else if (o === 'new') openBoardName(null); else openGoals(isYearId(o) ? +o : o);
+  });
+}
+function openBoardName(id) {
+  const g = id ? S.goals[id] : null;
+  const el = sheet(`
+    <h3>${g ? 'Omdøb tavle' : 'Ny tavle'}</h3>
+    <div class="f"><input id="bn" value="${esc(g ? g.title || '' : '')}" placeholder="Fx flytning, rejse, foråret" autocomplete="off" enterkeyhint="done"></div>
+    <div class="btns"><button class="btn" data-a="back">Tilbage</button><button class="btn pri" data-a="ok">${g ? 'Gem' : 'Opret'}</button></div>`);
+  const inp = $('#bn', el); setTimeout(() => inp.focus(), 60);
+  const ok = () => {
+    const t = inp.value.trim(); if (!t) { inp.focus(); return; }
+    if (g) { g.title = t; save(); openGoals(id); }
+    else { const nid = 'b-' + uid(); S.goals[nid] = { title: t, cells: {}, created: Date.now() }; save(); openGoals(nid); }
+  };
+  inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); ok(); } });
+  el.addEventListener('click', e => {
+    const a = e.target.closest('[data-a]'); if (!a) return;
+    if (a.dataset.a === 'ok') ok(); else if (g) openGoals(id); else openBoards();
   });
 }
 function openGoalCell(y, b, c) {
   if (b === 4 && c !== 4) [b, c] = [c, 4]; // delmål redigeres ét sted
   const main = b === 4 && c === 4, sub = !main && c === 4;
-  const g = S.goals[y] || { cells: {} }, key = `${b}-${c}`, x = g.cells[key] || {};
+  const g = S.goals[y] || { cells: {} }; if (!g.cells) g.cells = {}; const key = `${b}-${c}`, x = g.cells[key] || {};
   const parent = !main && !sub ? (g.cells[`${b}-4`] || {}).t : '';
   const el = sheet(`
-    <h3>${main ? 'Dit mål for ' + y : sub ? 'Delmål' : 'Skridt'}</h3>
+    <h3>${main ? (isYearId(y) ? 'Dit mål for ' + y : 'Dit mål: ' + esc(goalTitle(y))) : sub ? 'Delmål' : 'Skridt'}</h3>
     ${parent ? `<div class="sub">Delmål: ${esc(parent)}</div>` : (!main && !sub ? '<div class="sub">Skriv først et delmål i midten af blokken.</div>' : '')}
     <div class="f"><input id="gt" value="${esc(x.t || '')}" placeholder="${main ? 'Fx mit bedste år' : sub ? 'Fx søvn, penge, bevægelse' : 'Fx 10.000 skridt, læs i sengen'}" autocomplete="off" enterkeyhint="done"></div>
     <div class="col">
@@ -1174,7 +1255,7 @@ function openGoalCell(y, b, c) {
     if (a.dataset.a === 'save') { store(); openGoals(y); }
     else if (a.dataset.a === 'back') openGoals(y);
     else if (a.dataset.a === 'done') { store(); if (g.cells[key]) { g.cells[key].done = !x.done; save(); } openGoals(y); }
-    else if (a.dataset.a === 'todo') { store(); if (inp.value.trim()) openEditor({ type: 'todo', title: inp.value.trim() }); }
+    else if (a.dataset.a === 'todo') { store(); if (inp.value.trim()) openEditor({ type: 'todo', title: inp.value.trim(), link: 'goal:' + y }); }
   });
 }
 

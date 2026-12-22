@@ -186,3 +186,5 @@ header #color .cd{display:inline-block;width:18px;height:18px;border-radius:50%;
 .gc.empty{color:#3d3d3d}
 .gc.sub.empty{color:#5a3a52}
 .gc.done{background:#fff;color:#000}
+.brow{display:flex;justify-content:space-between;align-items:center;gap:10px;text-align:left}
+.brow b{color:var(--dim);font-weight:400;font-size:14px}
