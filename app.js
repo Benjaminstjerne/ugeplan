@@ -210,10 +210,10 @@ function occursOn(s, k) {
 function entriesFor(k) {
   const out = [];
   S.items.forEach((it, idx) => {
-    if (it.date === k) out.push({ kind: 'item', id: it.id, type: it.type, title: it.title, time: it.time || '', end: it.end || '', pause: it.pause || 0, link: it.link, done: !!it.done, date: k, from: it.origDate && it.origDate !== k ? it.origDate : null, order: idx });
+    if (it.date === k) out.push({ kind: 'item', id: it.id, type: it.type, title: it.title, time: it.time || '', end: it.end || '', pause: it.pause || 0, link: it.link, fixed: !!it.fixed, done: !!it.done, date: k, from: it.origDate && it.origDate !== k ? it.origDate : null, order: idx });
   });
   S.series.forEach((s, idx) => {
-    if (occursOn(s, k)) out.push({ kind: 'occ', id: s.id, type: s.type, title: s.title, time: s.time || '', end: s.end || '', pause: s.pause || 0, link: s.link, done: !!(s.done && s.done[k]), date: k, rep: true, every: s.rule === 'last' ? 1 : (s.every || 1), order: -1000 + idx });
+    if (occursOn(s, k)) out.push({ kind: 'occ', id: s.id, type: s.type, title: s.title, time: s.time || '', end: s.end || '', pause: s.pause || 0, link: s.link, fixed: !!s.fixed, done: !!(s.done && s.done[k]), date: k, rep: true, every: s.rule === 'last' ? 1 : (s.every || 1), order: -1000 + idx });
   });
   return out;
 }
@@ -232,6 +232,7 @@ function copyOfSeries(s, date) {
   const it = { id: uid(), type: s.type, title: s.title, date, time: s.time || '', end: s.end || '', done: !!(s.done && s.done[date]), fromSeries: s.id };
   if (s.pause) it.pause = s.pause;
   if (s.link) it.link = s.link;
+  if (s.fixed) it.fixed = true;
   return it;
 }
 function skipOcc(s, date) { s.skip = s.skip || []; if (!s.skip.includes(date)) s.skip.push(date); }
@@ -276,18 +277,36 @@ function ensureBudgetSeries() {
   S.settings.budgetSetup = true; save();
 }
 
+// Faste to dos: én gang gøres de tilbagevendende to dos (undtagen Budget og andre med link) til faste.
+function ensureFixedInit() {
+  if (S.settings.fixedInit) return;
+  const ids = new Set();
+  S.series.forEach(s => { if (s.type === 'todo' && !s.link) { s.fixed = true; ids.add(s.id); } });
+  S.items.forEach(it => { if (it.type === 'todo' && !it.link && it.fromSeries && ids.has(it.fromSeries)) it.fixed = true; });
+  S.settings.fixedInit = true; save();
+}
+
 // ---------- visning ----------
 let weekStart = mondayOf(new Date());
 let lastToday = todayKey();
 let penMode = false, eraserMode = false;
 
 function itemHtml(x) {
-  return `<div class="it${x.done ? ' done' : ''}" data-kind="${x.kind}" data-id="${x.id}" data-date="${x.date}">`
+  return `<div class="it${x.done ? ' done' : ''}${x.fixed ? ' fx' : ''}" data-kind="${x.kind}" data-id="${x.id}" data-date="${x.date}">`
     + (x.type === 'todo' ? `<span class="bx">${x.done ? '✓' : '•'}</span>` : '')
     + (x.time ? `<span class="tm">${x.time}${x.end ? '–' + x.end : ''}</span>` : '')
     + `<span class="tx">${esc(x.title)}${x.link ? ' <span class="ln">›</span>' : ''}${x.rep ? ` <span class="rp">↻${x.every > 1 ? x.every : ''}</span>` : ''}${x.from ? ` <span class="fr">fra ${shortDate(x.from)}</span>` : ''}</span></div>`;
 }
 const listHtml = l => l.map(itemHtml).join('');
+// To do-liste: almindelige først, faste (små og grå) bagefter; klarede skjules bag „3 done“
+const openDone = new Set();
+function todoHtml(td, k) {
+  const open = td.filter(x => !x.done), done = td.filter(x => x.done);
+  let h = listHtml(open.filter(x => !x.fixed)) + listHtml(open.filter(x => x.fixed));
+  if (done.length && openDone.has(k)) h += `<div class="donelist">${listHtml(done)}</div>`;
+  return h;
+}
+const doneTag = (td, k) => { const n = td.filter(x => x.done).length; return n ? `<button class="donec${openDone.has(k) ? ' on' : ''}" data-donetog="${k}">${n} done</button>` : ''; };
 const workHtml = x => `<span class="wk" data-kind="${x.kind}" data-id="${x.id}" data-date="${x.date}">${esc(x.title)} ${ct(x.time)}–${ct(x.end)} = ${fmtH(shiftHours(x))}</span>`;
 function dayHead(d, k, works) {
   return `<div class="dh"><span class="dl" data-diary="${k}"><b>${DAYS[wdOf(d) - 1]} ${d.getDate()}.</b> ${MON[d.getMonth()]}${S.diaryDays[k] ? '<i class="dd"></i>' : ''}</span>${sortEvents(works).map(workHtml).join('')}</div>`;
@@ -311,11 +330,12 @@ function render() {
     if (i < 5) {
       h += `<div class="row${cls}">`
         + `<div class="cell" data-date="${k}" data-type="event">${head}${listHtml(ev)}</div>`
-        + `<div class="cell" data-date="${k}" data-type="todo">${i === 0 ? '<div class="lbl">to do</div>' : ''}${listHtml(td)}<div class="add">+</div></div>`
+        + `<div class="cell" data-date="${k}" data-type="todo">${doneTag(td, k)}${i === 0 ? '<div class="lbl">to do</div>' : ''}${todoHtml(td, k)}<div class="add">+</div></div>`
         + `</div>`;
     } else {
       if (i === 5) h += '<div class="row weekend">';
-      h += `<div class="cell${cls}" data-date="${k}" data-type="event">${head}${listHtml(ev)}${td.length ? (ev.length ? '<div class="wsep"></div>' : '') + listHtml(td) : ''}</div>`;
+      const tdh = todoHtml(td, k);
+      h += `<div class="cell${cls}" data-date="${k}" data-type="event">${doneTag(td, k)}${head}${listHtml(ev)}${tdh ? (ev.length ? '<div class="wsep"></div>' : '') + tdh : ''}</div>`;
       if (i === 6) h += '</div>';
     }
   }
@@ -394,18 +414,18 @@ function actions(ds) {
 // Opret / rediger
 const REP_OPTS = ['Gentages ikke', 'Hver uge', 'Hver 2. uge', 'Hver 3. uge', 'Hver 4. uge', 'Sidste … i måneden (vælg dag)'];
 function openEditor(o) {
-  let type = o.type || 'todo', title = o.title || '', date = o.date || todayKey(), time = '', end = '', pause = '', wds = [], until = '', rep = 0;
+  let fixed = !!o.fixed, type = o.type || 'todo', title = o.title || '', date = o.date || todayKey(), time = '', end = '', pause = '', wds = [], until = '', rep = 0;
   let src = null;
   if (o.edit) {
     src = o.edit.kind === 'item' ? findItem(o.edit.id) : findSeries(o.edit.id);
     if (!src) return;
-    ({ type, title } = src); time = src.time || ''; end = src.end || ''; pause = src.pause || '';
+    ({ type, title } = src); fixed = !!src.fixed; time = src.time || ''; end = src.end || ''; pause = src.pause || '';
     if (o.edit.kind === 'item') date = src.date;
     else { date = src.start; wds = [...src.weekdays]; until = src.until || ''; rep = src.rule === 'last' ? 5 : (src.every || 1); }
   }
   const el = sheet(`
     <h3>${o.edit ? 'Rediger' : 'Ny'}</h3>
-    <div class="seg"><button data-t="event">Aftale</button><button data-t="todo">To do</button><button data-t="work">Arbejde</button></div>
+    <div class="seg"><button data-t="event">Aftale</button><button data-t="todo">To do</button><button data-t="fixed">Fast to do</button><button data-t="work">Arbejde</button></div>
     <div class="f"><input id="et" enterkeyhint="done" autocomplete="off" placeholder="Skriv… (regnestykke med = regnes ud)" value="${esc(title)}"><div class="calcres" id="ecalc"></div></div>
     <div class="r">
       <label class="f"><span id="dlbl">Dato</span><input type="date" id="ed" value="${date}"></label>
@@ -432,7 +452,7 @@ function openEditor(o) {
     $('#ehours', el).textContent = type === 'work' && h ? '= ' + fmtH(h) : '';
   }
   function sync() {
-    $$('.seg button', el).forEach(b => b.classList.toggle('on', b.dataset.t === type));
+    $$('.seg button', el).forEach(b => b.classList.toggle('on', b.dataset.t === (type === 'todo' && fixed ? 'fixed' : type)));
     $$('.chips button', el).forEach(b => b.classList.toggle('on', wds.includes(+b.dataset.w)));
     $('#untilf', el).style.display = rep ? '' : 'none';
     $('#wdf', el).style.display = rep ? '' : 'none';
@@ -441,7 +461,7 @@ function openEditor(o) {
     $('#tlbl', el).textContent = type === 'work' ? 'Fra' : 'Tid';
     $('#elbl', el).textContent = type === 'work' ? 'Til' : 'Slut';
     $('#dlbl', el).textContent = rep ? 'Starter' : 'Dato';
-    const sn = $('#snext', el); if (sn) sn.style.display = type === 'todo' ? '' : 'none';
+    const sn = $('#snext', el); if (sn) sn.style.display = type === 'todo' && !fixed ? '' : 'none';
     hoursPreview();
   }
   function preview() {
@@ -467,17 +487,18 @@ function openEditor(o) {
     const editingSeries = o.edit && o.edit.kind === 'occ';
     if (rep && !wds.length) wds = [wdOf(dparse(d))];
     const repFields = { weekdays: [...wds].sort(), every: rep === 5 ? 1 : rep, rule: rep === 5 ? 'last' : undefined, start: d, until: un || null };
+    const fx = type === 'todo' && fixed ? true : undefined;
     if (editingSeries && rep) {
-      Object.assign(src, { type, title: t, time: tm, end: en, pause: pz || undefined }, repFields);
+      Object.assign(src, { type, title: t, time: tm, end: en, pause: pz || undefined, fixed: fx }, repFields);
     } else {
       const link = src ? src.link : o.link;
       if (o.edit) {
         if (o.edit.kind === 'item') S.items = S.items.filter(x => x.id !== src.id);
         else S.series = S.series.filter(x => x.id !== src.id);
       }
-      if (rep) S.series.push({ id: uid(), type, title: t, time: tm, end: en, pause: pz || undefined, link, ...repFields, skip: [], done: {} });
+      if (rep) S.series.push({ id: uid(), type, title: t, time: tm, end: en, pause: pz || undefined, link, fixed: fx, ...repFields, skip: [], done: {} });
       else {
-        const item = { id: uid(), type, title: t, date: editingSeries ? o.edit.date : d, time: tm, end: en, pause: pz || undefined, link, done: false };
+        const item = { id: uid(), type, title: t, date: editingSeries ? o.edit.date : d, time: tm, end: en, pause: pz || undefined, link, fixed: fx, done: false };
         if (o.edit && o.edit.kind === 'item') { item.id = src.id; item.done = src.done; }
         S.items.push(item);
       }
@@ -486,7 +507,10 @@ function openEditor(o) {
   }
   el.addEventListener('click', e => {
     const seg = e.target.closest('.seg button');
-    if (seg) { type = seg.dataset.t; if (type === 'work' && !inp.value.trim()) { inp.value = 'Arb.'; preview(); } sync(); return; }
+    if (seg) {
+      fixed = seg.dataset.t === 'fixed'; type = fixed ? 'todo' : seg.dataset.t;
+      if (fixed && !rep && !o.edit) { rep = 1; wds = [wdOf(dparse($('#ed', el).value || todayKey()))]; $('#erep', el).value = '1'; }
+      if (type === 'work' && !inp.value.trim()) { inp.value = 'Arb.'; preview(); } sync(); return; }
     const ch = e.target.closest('.chips button');
     if (ch) { const w = +ch.dataset.w; wds = wds.includes(w) ? wds.filter(x => x !== w) : [...wds, w]; sync(); return; }
     const b = e.target.closest('[data-a]'); if (!b) return;
@@ -497,7 +521,7 @@ function openEditor(o) {
   inp.addEventListener('keydown', e => {
     if (e.key !== 'Enter') return;
     e.preventDefault();
-    if (type === 'todo' && !o.edit) { if (commit()) { inp.value = ''; preview(); toast('Gemt – skriv næste'); } }
+    if (type === 'todo' && !fixed && !o.edit) { if (commit()) { inp.value = ''; preview(); toast('Gemt – skriv næste'); } }
     else if (commit()) closeSheet();
   });
 }
@@ -899,8 +923,8 @@ function touchTrain(wk) {
 function planLine(d) {
   const wk = wkKey(d), wd = wdOf(d), w = S.week[wk], meal = w && w.meals && w.meals[wd], tr = trainFor(wk, wd);
   const parts = [];
-  if (meal) parts.push(`Mad: <b>${esc(meal)}</b>`);
-  if (tr.t) parts.push(`<b>${esc(tr.t)}${tr.done ? ' ✓' : ''}</b>`);
+  if (meal) parts.push(`<span data-plan="${wk}">Mad: <b>${esc(meal)}</b></span>`);
+  if (tr.t) parts.push(`<span class="trt${tr.done ? ' on' : ''}" data-tr="${wk}|${wd}"><b>${esc(tr.t)}</b>${tr.done ? ' ✓' : ''}</span>`);
   return parts.length ? `<div class="gl" data-plan="${wk}">${parts.join(' · ')}</div>` : '';
 }
 const findDish = name => S.meals.find(m => m.name.toLowerCase() === name.trim().toLowerCase());
@@ -1321,7 +1345,7 @@ async function restoreData(j) {
   await inkQ.catch(() => {});
   await idb.clearData();
   for (const [k, v] of Object.entries(j.kv || {})) if (!String(k).startsWith(SNAP)) await idb.set(k, v);
-  ensureBudgetSeries();
+  ensureBudgetSeries(); ensureFixedInit();
   weekInkKey = ''; weekInk = [];
   render(); await loadWeekInk(); bc && bc.postMessage({ all: 1 });
 }
@@ -1411,7 +1435,7 @@ function openMenu() {
     else if (m === 'wipe') {
       if (!confirm('Slet ALLE aftaler, to dos, budget, dagbog, håndskrift og automatiske kopier? Kan ikke fortrydes.')) return;
       S = blank(); save(); await inkQ.catch(() => {}); await idb.clear().catch(() => {});
-      weekInk = []; undoStack = []; gridInk.draw(); ensureBudgetSeries(); render(); closeSheet();
+      weekInk = []; undoStack = []; gridInk.draw(); ensureBudgetSeries(); ensureFixedInit(); render(); closeSheet();
     }
     else if (m === 'x') closeSheet();
   });
@@ -1423,6 +1447,10 @@ $('#rows').addEventListener('click', e => {
   const mt = e.target.closest('[data-hours]'); if (mt) { openHours(mt.dataset.hours); return; }
   const it = e.target.closest('.it,.wk');
   if (it) { if (e.target.closest('.bx')) toggleDone(it.dataset); else actions(it.dataset); return; }
+  const dt = e.target.closest('[data-donetog]');
+  if (dt) { const k = dt.dataset.donetog; if (openDone.has(k)) openDone.delete(k); else openDone.add(k); render(); return; }
+  const trt = e.target.closest('[data-tr]');
+  if (trt) { const [wk, wd] = trt.dataset.tr.split('|'), r = touchTrain(wk)[wd]; if (r) { r.done = !r.done; save(); render(); } return; }
   const pl = e.target.closest('[data-plan]'); if (pl) { openWeekPlan(pl.dataset.plan); return; }
   const dl = e.target.closest('[data-diary]'); if (dl) { openDiary(dl.dataset.diary); return; }
   const c = e.target.closest('.cell');
@@ -1489,7 +1517,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // ---------- start ----------
-ensureBudgetSeries(); rollover(); render(); loadWeekInk();
+ensureBudgetSeries(); ensureFixedInit(); rollover(); render(); loadWeekInk();
 $('#color .cd').style.background = penColor();
 try { if (localStorage.getItem('ugeplan.pen')) setPen(true, true); } catch (_) {}
 setTimeout(() => { dailySnapshot(); checkBackupReminder(); }, 1500);

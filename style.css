@@ -188,3 +188,18 @@ header #color .cd{display:inline-block;width:18px;height:18px;border-radius:50%;
 .gc.done{background:#fff;color:#000}
 .brow{display:flex;justify-content:space-between;align-items:center;gap:10px;text-align:left}
 .brow b{color:var(--dim);font-weight:400;font-size:14px}
+/* faste to dos: små og grå */
+.it.fx{font-size:13px;color:var(--dim);padding:2px 0}
+.it.fx .bx{color:var(--faint)}
+.it.fx .tm{font-size:12px;color:var(--faint)}
+/* klarede to dos bag „3 done“ */
+.donec{position:absolute;top:4px;right:6px;z-index:1;font-size:12px;color:#6a6a6a;padding:3px 4px;line-height:1.2;border-radius:6px}
+.donec.on{color:var(--dim);text-decoration:underline;text-underline-offset:2px}
+.donelist{margin-top:2px}
+.donelist .it{font-size:13px;padding:2px 0}
+.row.weekend .cell .donec{top:6px}
+/* træning i den grå linje kan krydses af */
+.trt{display:inline-block;padding:5px 0;margin:-5px 0}
+.trt.on b{color:#fff}
+.it.fx .tx{color:var(--dim)}
+.cell:has(> .donec) > .it:first-of-type,.cell:has(> .donec) .dh{padding-right:48px}
