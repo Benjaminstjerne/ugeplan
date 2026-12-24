@@ -47,8 +47,8 @@ const KEY = 'ugeplan.v1';
 const blank = () => ({
   items: [], series: [], tape: [], diaryDays: {},
   budget: { tmpl: { income: [], fixed: [] }, months: {} },
-  week: {}, meals: [], trainTmpl: { days: {}, from: null }, shop: { items: [], known: [] }, goals: {},
-  settings: { rollover: true, penColor: '#ffffff', scratchPages: ['scratch'], scratchPage: 0 }
+  week: {}, meals: [], trainTmpl: { days: {}, from: null }, shop: { items: [], known: [] }, goals: {}, marks: [],
+  settings: { showHol: true, showMarks: true, fx: true, fxShown: {}, rollover: true, penColor: '#ffffff', scratchPages: ['scratch'], scratchPage: 0 }
 });
 let S = load();
 function normalize(s) {
@@ -309,7 +309,8 @@ function todoHtml(td, k) {
 const doneTag = (td, k) => { const n = td.filter(x => x.done).length; return n ? `<button class="donec${openDone.has(k) ? ' on' : ''}" data-donetog="${k}">${n} done</button>` : ''; };
 const workHtml = x => `<span class="wk" data-kind="${x.kind}" data-id="${x.id}" data-date="${x.date}">${esc(x.title)} ${ct(x.time)}–${ct(x.end)} = ${fmtH(shiftHours(x))}</span>`;
 function dayHead(d, k, works) {
-  return `<div class="dh"><span class="dl" data-diary="${k}"><b>${DAYS[wdOf(d) - 1]} ${d.getDate()}.</b> ${MON[d.getMonth()]}${S.diaryDays[k] ? '<i class="dd"></i>' : ''}</span>${sortEvents(works).map(workHtml).join('')}</div>`;
+  const hd = dayLabels(d).join(' · ');
+  return `<div class="dh"><span class="dl" data-diary="${k}"><b>${DAYS[wdOf(d) - 1]} ${d.getDate()}.</b> ${MON[d.getMonth()]}${S.diaryDays[k] ? '<i class="dd"></i>' : ''}</span>${hd ? `<span class="hd" data-marks="1">${esc(hd)}</span>` : ''}${sortEvents(works).map(workHtml).join('')}</div>`;
 }
 function monthTotalHtml(d) {
   if (addDays(d, 1).getDate() !== 1) return '';
@@ -1313,7 +1314,7 @@ function openHours(ym) {
 }
 
 // ---------- sikkerhedskopier ----------
-const hasData = () => S.items.length > 0 || S.shop.items.length > 0 || Object.keys(S.week).length > 0 || Object.keys(S.goals).length > 0 || S.series.some(s => s.link !== 'budget') || Object.keys(S.diaryDays).length > 0;
+const hasData = () => S.items.length > 0 || S.marks.length > 0 || S.shop.items.length > 0 || Object.keys(S.week).length > 0 || Object.keys(S.goals).length > 0 || S.series.some(s => s.link !== 'budget') || Object.keys(S.diaryDays).length > 0;
 async function exportFile() {
   await inkQ.catch(() => {});
   const kv = await idb.data().catch(() => ({}));
@@ -1394,6 +1395,7 @@ function openMenu() {
       <button class="btn" data-m="hours">Arbejdstimer</button>
       <button class="btn" data-m="plan">Madplan, træning og indkøb</button>
       <button class="btn" data-m="goals">Mål (9×9)</button>
+      <button class="btn" data-m="marks">Helligdage og mærkedage</button>
       <button class="btn" data-m="diary">Dagbog for i dag</button>
     </div>
     <label class="tog">Flyt ufærdige to dos til i dag automatisk<input type="checkbox" id="roll" ${S.settings.rollover ? 'checked' : ''}></label>
@@ -1431,6 +1433,7 @@ function openMenu() {
     else if (m === 'diary') openDiary(todayKey());
     else if (m === 'plan') openWeekPlan();
     else if (m === 'goals') openGoals();
+    else if (m === 'marks') openMarks();
     else if (m === 'ink') { if (confirm('Ryd håndskriften i denne uge? (kan fortrydes med ↶)')) { undoStack.push(weekInk.slice()); weekInk = []; gridInk.draw(); saveWeekInk(); closeSheet(); } }
     else if (m === 'wipe') {
       if (!confirm('Slet ALLE aftaler, to dos, budget, dagbog, håndskrift og automatiske kopier? Kan ikke fortrydes.')) return;
@@ -1451,6 +1454,7 @@ $('#rows').addEventListener('click', e => {
   if (dt) { const k = dt.dataset.donetog; if (openDone.has(k)) openDone.delete(k); else openDone.add(k); render(); return; }
   const trt = e.target.closest('[data-tr]');
   if (trt) { const [wk, wd] = trt.dataset.tr.split('|'), r = touchTrain(wk)[wd]; if (r) { r.done = !r.done; save(); render(); } return; }
+  const mk = e.target.closest('[data-marks]'); if (mk) { openMarks(); return; }
   const pl = e.target.closest('[data-plan]'); if (pl) { openWeekPlan(pl.dataset.plan); return; }
   const dl = e.target.closest('[data-diary]'); if (dl) { openDiary(dl.dataset.diary); return; }
   const c = e.target.closest('.cell');
@@ -1513,13 +1517,188 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
   tick();
   if (!sheetOpen) { S = load(); rollover(); render(); loadWeekInk(); }
-  dailySnapshot(); checkBackupReminder();
+  dailySnapshot(); checkBackupReminder(); dayFx();
 });
+
+// ---------- helligdage og mærkedage ----------
+// Regnes ud for hvert år; intet af det gemmes, undtagen dine egne mærkedage (S.marks).
+const md = d => String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+function easterOf(y) {
+  const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3),
+    h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451),
+    n = h + l - 7 * m + 114;
+  return new Date(y, Math.floor(n / 31) - 1, (n % 31) + 1);
+}
+const holCache = {};
+function holidaysOf(y) {
+  if (holCache[y]) return holCache[y];
+  const e = easterOf(y), H = {}, M = {};
+  const at = (o, d, t) => { const k = dkey(d); (o[k] = o[k] || []).push(t); };
+  const ea = (n, t, o = H) => at(o, addDays(e, n), t);
+  at(H, new Date(y, 0, 1), 'Nytårsdag');
+  ea(-3, 'Skærtorsdag'); ea(-2, 'Langfredag'); ea(0, 'Påskedag'); ea(1, '2. påskedag');
+  ea(39, 'Kr. himmelfartsdag'); ea(49, 'Pinsedag'); ea(50, '2. pinsedag');
+  at(H, new Date(y, 11, 25), 'Juledag'); at(H, new Date(y, 11, 26), '2. juledag');
+  ea(-49, 'Fastelavn', M);
+  at(M, new Date(y, 1, 14), 'Valentinsdag');
+  at(M, new Date(y, 4, 1), '1. maj');
+  const may1 = new Date(y, 4, 1); at(M, addDays(may1, ((7 - may1.getDay()) % 7) + 7), 'Mors dag'); // 2. søndag i maj
+  at(M, new Date(y, 5, 5), 'Grundlovsdag · Fars dag');
+  at(M, new Date(y, 5, 23), 'Sankthansaften');
+  at(M, new Date(y, 10, 10), 'Mortensaften');
+  const dec24 = new Date(y, 11, 24); at(M, addDays(dec24, -dec24.getDay() - 21), '1. søndag i advent'); // 4. advent = sidste søndag før/på juleaften
+  at(M, dec24, 'Juleaften');
+  at(M, new Date(y, 11, 31), 'Nytårsaften');
+  return holCache[y] = { H, M };
+}
+function marksOn(d) {
+  const y = d.getFullYear(), key = md(d), leap = new Date(y, 1, 29).getMonth() === 1;
+  return S.marks.filter(m => m.md === key || (!leap && m.md === '02-29' && key === '02-28'));
+}
+const markText = (m, y) => m.name + (m.year && y > m.year ? ' ' + (y - m.year) + ' år' : '');
+function dayLabels(d) {
+  const { H, M } = holidaysOf(d.getFullYear()), k = dkey(d), out = [];
+  if (S.settings.showHol !== false && H[k]) out.push(...H[k]);
+  if (S.settings.showMarks !== false && M[k]) out.push(...M[k]);
+  for (const m of marksOn(d)) out.push(markText(m, d.getFullYear()));
+  return out;
+}
+function openMarks() {
+  const sw = (k, label, sub) => `<button class="tg" data-sw="${k}"><span>${label}${sub ? `<br><small>${sub}</small>` : ''}</span><span class="sw${S.settings[k] !== false ? ' on' : ''}"></span></button>`;
+  const y = new Date().getFullYear();
+  const list = [...S.marks].sort((a, b) => a.md < b.md ? -1 : 1);
+  const el = sheet(`
+    <div class="kbar"><b class="dtitle">Helligdage og mærkedage</b><button data-mk="x">Luk</button></div>
+    <div class="bwrap">
+      ${sw('showHol', 'Vis helligdage', 'nytårsdag, påske, Kr. himmelfart, pinse, jul')}
+      ${sw('showMarks', 'Vis mærkedage', 'fastelavn, valentinsdag, 1. maj, mors dag, grundlovsdag, sankthans, mortensaften, advent, juleaften, nytårsaften')}
+      ${sw('fx', 'Sne og små animationer', 'sne 24.–26. dec, fyrværkeri nytårsaften, konfetti på dine valgte dage')}
+      <div class="sect" style="margin-top:18px">Dine mærkedage</div>
+      ${list.map(m => { const [mm, dd] = m.md.split('-').map(Number); return `<div class="mrow"><span class="nm">${esc(m.name)}${m.confetti ? ' <small>· konfetti</small>' : ''}</span><span class="dt">${dd}. ${MON[mm - 1]}${m.year ? ' · ' + m.year : ''}</span><button class="x" data-del="${m.id}" aria-label="Slet">×</button></div>`; }).join('') || '<p class="hint" style="margin:0 0 6px">Ingen endnu – fx fødselsdage, bryllupsdag eller mindedage.</p>'}
+      <div class="sect" style="margin-top:18px">Tilføj</div>
+      <div class="f"><input id="mkn" placeholder="Navn, fx Ida" autocomplete="off" enterkeyhint="done"></div>
+      <div class="r">
+        <label class="f">Dag<select id="mkd">${Array.from({ length: 31 }, (_, i) => `<option>${i + 1}</option>`).join('')}</select></label>
+        <label class="f">Måned<select id="mkm">${MONL.map((m, i) => `<option value="${i + 1}">${m}</option>`).join('')}</select></label>
+        <label class="f">År (valgfrit)<input id="mky" type="number" inputmode="numeric" placeholder="fx 1992" min="1900" max="${y}"></label>
+      </div>
+      <label class="ckl"><input type="checkbox" id="mkc"> Konfetti på dagen</label>
+      <button class="btn pri" data-mk="add" style="width:100%">Tilføj</button>
+      <p class="hint">Vises hvert år med lille grå skrift ved datoen. Skriver du et år, står alderen der også, fx „Ida 35 år“.</p>
+    </div>`, { full: true });
+  const t = new Date(); $('#mkd', el).value = String(t.getDate()); $('#mkm', el).value = String(t.getMonth() + 1);
+  const add = () => {
+    const name = $('#mkn', el).value.trim(); if (!name) { $('#mkn', el).focus(); return; }
+    const mm = +$('#mkm', el).value, dd = +$('#mkd', el).value, yr = +$('#mky', el).value || null;
+    const dim = new Date(2024, mm, 0).getDate(); if (dd > dim) { toast(MONL[mm - 1] + ' har kun ' + dim + ' dage'); return; }
+    S.marks.push({ id: uid(), name, md: String(mm).padStart(2, '0') + '-' + String(dd).padStart(2, '0'), year: yr && yr > 1800 && yr <= y ? yr : null, confetti: $('#mkc', el).checked });
+    save(); render(); openMarks(); toast('Tilføjet');
+  };
+  $('#mkn', el).addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+  el.addEventListener('click', e => {
+    const s2 = e.target.closest('[data-sw]');
+    if (s2) { const k = s2.dataset.sw; S.settings[k] = S.settings[k] === false; save(); render(); $('.sw', s2).classList.toggle('on', S.settings[k]); if (k === 'fx' && S.settings.fx) dayFx(true); return; }
+    const del = e.target.closest('[data-del]');
+    if (del) { const m = S.marks.find(x => x.id === del.dataset.del); if (m && confirm(`Slet „${m.name}“?`)) { S.marks = S.marks.filter(x => x !== m); save(); render(); openMarks(); } return; }
+    const b = e.target.closest('[data-mk]'); if (!b) return;
+    if (b.dataset.mk === 'x') closeSheet(); else if (b.dataset.mk === 'add') add();
+  });
+}
+
+// ---------- små animationer ----------
+// Ligger øverst og tager ikke imod tryk eller pen. Kan slås fra under ⋯ → Helligdage og mærkedage.
+const FX = (() => {
+  let busy = false;
+  function run(dur, step) {
+    if (busy) return; busy = true;
+    const c = document.createElement('canvas');
+    c.className = 'fxl'; document.body.append(c);
+    const dpr = Math.min(2, window.devicePixelRatio || 1), W = innerWidth, H = innerHeight;
+    c.width = W * dpr; c.height = H * dpr;
+    const x = c.getContext('2d'); x.scale(dpr, dpr);
+    const t0 = performance.now();
+    (function tick(t) {
+      const e = t - t0; x.clearRect(0, 0, W, H); x.globalAlpha = 1; step(x, e, W, H);
+      if (e < dur && S.settings.fx !== false) requestAnimationFrame(tick); else { c.remove(); busy = false; }
+    })(t0);
+  }
+  // Snefnug: seks arme med små grene, tegnet én gang og genbrugt
+  function flake(r, branches) {
+    const s = Math.ceil(r * 2 + 4), c = document.createElement('canvas'), dpr = 2;
+    c.width = c.height = s * dpr; const x = c.getContext('2d'); x.scale(dpr, dpr);
+    x.translate(s / 2, s / 2); x.strokeStyle = '#fff'; x.lineCap = 'round'; x.lineWidth = Math.max(.8, r / 7);
+    for (let i = 0; i < 6; i++) {
+      x.save(); x.rotate(i * Math.PI / 3);
+      x.beginPath(); x.moveTo(0, 0); x.lineTo(0, -r);
+      for (const [p, l] of branches) { const y = -r * p, b = r * l; x.moveTo(0, y); x.lineTo(-b * .8, y - b * .7); x.moveTo(0, y); x.lineTo(b * .8, y - b * .7); }
+      x.stroke(); x.restore();
+    }
+    return { c, s };
+  }
+  function snow(dur = 20000) {
+    const kinds = [[[.55, .28]], [[.45, .3], [.75, .2]], [[.35, .22], [.62, .3]], [[.6, .4]]];
+    const sprites = [];
+    for (const k of kinds) for (const r of [4, 6, 8.5]) sprites.push(flake(r, k));
+    let f = null;
+    run(dur, (x, e, W, H) => {
+      if (!f) f = Array.from({ length: Math.round(W * H / 9000) }, () => {
+        const sp = sprites[Math.floor(Math.random() * sprites.length)];
+        return { sp, x: Math.random() * W, y: Math.random() * H * 1.1 - H * .25, v: .25 + Math.random() * .45 + sp.s / 40, rot: Math.random() * 6, vr: (Math.random() - .5) * .012, ph: Math.random() * 6, a: .55 + Math.random() * .4 };
+      });
+      const fade = e > dur - 3000 ? Math.max(0, (dur - e) / 3000) : Math.min(1, e / 1200);
+      for (const p of f) {
+        p.y += p.v; p.x += Math.sin(e / 1500 + p.ph) * .3; p.rot += p.vr;
+        if (p.y > H + 12) { p.y = -12; p.x = Math.random() * W; }
+        x.save(); x.globalAlpha = p.a * fade; x.translate(p.x, p.y); x.rotate(p.rot);
+        x.drawImage(p.sp.c, -p.sp.s / 2, -p.sp.s / 2, p.sp.s, p.sp.s); x.restore();
+      }
+    });
+  }
+  function fireworks(dur = 4300) {
+    const bursts = [[.28, .16, 0], [.72, .11, 700], [.5, .22, 1500], [.18, .09, 2300], [.8, .2, 2800]], parts = [];
+    run(dur, (x, e, W, H) => {
+      for (const b of bursts) if (!b.done && e >= b[2]) {
+        b.done = 1; const cx = b[0] * W, cy = b[1] * H, n = 34;
+        for (let i = 0; i < n; i++) { const a = i / n * 6.283, v = 1.4 + Math.random() * 1.3; parts.push({ x: cx, y: cy, vx: Math.cos(a) * v, vy: Math.sin(a) * v, l: 1, c: Math.random() < .25 ? '#fff' : '#f2c46b' }); }
+      }
+      for (const p of parts) {
+        if (p.l <= 0) continue;
+        p.x += p.vx; p.y += p.vy; p.vx *= .975; p.vy = p.vy * .975 + .025; p.l -= .011;
+        x.globalAlpha = Math.max(0, p.l); x.fillStyle = p.c; x.beginPath(); x.arc(p.x, p.y, 1.4, 0, 7); x.fill();
+      }
+    });
+  }
+  function confetti(dur = 4000) {
+    const cols = ['#ff8ad8', '#f2c46b', '#ffffff', '#8ac7ff']; let f = null;
+    run(dur, (x, e, W, H) => {
+      if (!f) f = Array.from({ length: 90 }, () => ({ x: Math.random() * W, y: -20 - Math.random() * H * .6, w: 4 + Math.random() * 4, h: 7 + Math.random() * 5, v: 2 + Math.random() * 2.2, r: Math.random() * 6, vr: (Math.random() - .5) * .2, s: Math.random() * 6, c: cols[Math.floor(Math.random() * 4)] }));
+      const fade = e > dur - 900 ? Math.max(0, (dur - e) / 900) : 1;
+      for (const p of f) {
+        p.y += p.v; p.x += Math.sin(e / 300 + p.s) * .8; p.r += p.vr;
+        x.save(); x.globalAlpha = fade; x.translate(p.x, p.y); x.rotate(p.r); x.scale(1, Math.cos(e / 180 + p.s));
+        x.fillStyle = p.c; x.fillRect(-p.w / 2, -p.h / 2, p.w, p.h); x.restore();
+      }
+    });
+  }
+  return { snow, fireworks, confetti };
+})();
+// Sne hver gang appen åbnes 24.–26. dec (højst hvert 10. min); fyrværkeri og konfetti én gang på dagen.
+let lastSnow = 0;
+function dayFx(force) {
+  if (S.settings.fx === false || document.hidden) return;
+  const d = new Date(), k = todayKey(), m = d.getMonth(), dt = d.getDate();
+  const shown = S.settings.fxShown || (S.settings.fxShown = {});
+  const once = id => { if (!force && shown[id] === k) return false; shown[id] = k; save(); return true; };
+  if (m === 11 && dt >= 24 && dt <= 26) { if (force || Date.now() - lastSnow > 6e5) { lastSnow = Date.now(); FX.snow(); } return; }
+  if (m === 11 && dt === 31) { if (once('ny')) FX.fireworks(); return; }
+  if (marksOn(d).some(x => x.confetti) && once('conf')) FX.confetti();
+}
 
 // ---------- start ----------
 ensureBudgetSeries(); ensureFixedInit(); rollover(); render(); loadWeekInk();
 $('#color .cd').style.background = penColor();
 try { if (localStorage.getItem('ugeplan.pen')) setPen(true, true); } catch (_) {}
 setTimeout(() => { dailySnapshot(); checkBackupReminder(); }, 1500);
+setTimeout(dayFx, 600);
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
