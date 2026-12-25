@@ -1572,9 +1572,9 @@ function openMarks() {
     <div class="bwrap">
       ${sw('showHol', 'Vis helligdage', 'nytårsdag, påske, Kr. himmelfart, pinse, jul')}
       ${sw('showMarks', 'Vis mærkedage', 'fastelavn, valentinsdag, 1. maj, mors dag, grundlovsdag, sankthans, mortensaften, advent, juleaften, nytårsaften')}
-      ${sw('fx', 'Sne og små animationer', 'sne 24.–26. dec, fyrværkeri nytårsaften, konfetti på dine valgte dage')}
+      ${sw('fx', 'Sne og små animationer', 'sne 24.–26. dec, fyrværkeri nytårsaften, konfetti eller stjernestøv på dine valgte dage')}
       <div class="sect" style="margin-top:18px">Dine mærkedage</div>
-      ${list.map(m => { const [mm, dd] = m.md.split('-').map(Number); return `<div class="mrow"><span class="nm">${esc(m.name)}${m.confetti ? ' <small>· konfetti</small>' : ''}</span><span class="dt">${dd}. ${MON[mm - 1]}${m.year ? ' · ' + m.year : ''}</span><button class="x" data-del="${m.id}" aria-label="Slet">×</button></div>`; }).join('') || '<p class="hint" style="margin:0 0 6px">Ingen endnu – fx fødselsdage, bryllupsdag eller mindedage.</p>'}
+      ${list.map(m => { const [mm, dd] = m.md.split('-').map(Number); return `<div class="mrow"><span class="nm">${esc(m.name)} <button class="mfx${markFx(m) ? '' : ' no'}" data-mfx="${m.id}">${FXNAME[markFx(m)]}</button></span><span class="dt">${dd}. ${MON[mm - 1]}${m.year ? ' · ' + m.year : ''}</span><button class="x" data-del="${m.id}" aria-label="Slet">×</button></div>`; }).join('') || '<p class="hint" style="margin:0 0 6px">Ingen endnu – fx fødselsdage, bryllupsdag eller mindedage.</p>'}
       <div class="sect" style="margin-top:18px">Tilføj</div>
       <div class="f"><input id="mkn" placeholder="Navn, fx Ida" autocomplete="off" enterkeyhint="done"></div>
       <div class="r">
@@ -1582,7 +1582,7 @@ function openMarks() {
         <label class="f">Måned<select id="mkm">${MONL.map((m, i) => `<option value="${i + 1}">${m}</option>`).join('')}</select></label>
         <label class="f">År (valgfrit)<input id="mky" type="number" inputmode="numeric" placeholder="fx 1992" min="1900" max="${y}"></label>
       </div>
-      <label class="ckl"><input type="checkbox" id="mkc"> Konfetti på dagen</label>
+      <label class="f">Animation på dagen<select id="mkc"><option value="">Ingen</option><option value="confetti">Konfetti</option><option value="stardust">Stjernestøv</option></select></label>
       <button class="btn pri" data-mk="add" style="width:100%">Tilføj</button>
       <p class="hint">Vises hvert år med lille grå skrift ved datoen. Skriver du et år, står alderen der også, fx „Ida 35 år“.</p>
     </div>`, { full: true });
@@ -1591,13 +1591,15 @@ function openMarks() {
     const name = $('#mkn', el).value.trim(); if (!name) { $('#mkn', el).focus(); return; }
     const mm = +$('#mkm', el).value, dd = +$('#mkd', el).value, yr = +$('#mky', el).value || null;
     const dim = new Date(2024, mm, 0).getDate(); if (dd > dim) { toast(MONL[mm - 1] + ' har kun ' + dim + ' dage'); return; }
-    S.marks.push({ id: uid(), name, md: String(mm).padStart(2, '0') + '-' + String(dd).padStart(2, '0'), year: yr && yr > 1800 && yr <= y ? yr : null, confetti: $('#mkc', el).checked });
+    S.marks.push({ id: uid(), name, md: String(mm).padStart(2, '0') + '-' + String(dd).padStart(2, '0'), year: yr && yr > 1800 && yr <= y ? yr : null, confetti: $('#mkc', el).value === 'confetti', fx: $('#mkc', el).value });
     save(); render(); openMarks(); toast('Tilføjet');
   };
   $('#mkn', el).addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
   el.addEventListener('click', e => {
     const s2 = e.target.closest('[data-sw]');
     if (s2) { const k = s2.dataset.sw; S.settings[k] = S.settings[k] === false; save(); render(); $('.sw', s2).classList.toggle('on', S.settings[k]); if (k === 'fx' && S.settings.fx) dayFx(true); return; }
+    const mf = e.target.closest('[data-mfx]');
+    if (mf) { const m = S.marks.find(x => x.id === mf.dataset.mfx); if (m) { const o = ['', 'confetti', 'stardust'], n = o[(o.indexOf(markFx(m)) + 1) % 3]; m.fx = n; m.confetti = n === 'confetti'; save(); mf.textContent = FXNAME[n]; mf.classList.toggle('no', !n); } return; }
     const del = e.target.closest('[data-del]');
     if (del) { const m = S.marks.find(x => x.id === del.dataset.del); if (m && confirm(`Slet „${m.name}“?`)) { S.marks = S.marks.filter(x => x !== m); save(); render(); openMarks(); } return; }
     const b = e.target.closest('[data-mk]'); if (!b) return;
@@ -1605,6 +1607,9 @@ function openMarks() {
   });
 }
 
+// Animation for egen mærkedag. Gamle mærkedage har kun confetti:true/false – det gælder stadig.
+const FXNAME = { '': '+ animation', confetti: '· konfetti', stardust: '· stjernestøv' };
+function markFx(m) { return m.fx !== undefined ? m.fx : (m.confetti ? 'confetti' : ''); }
 // ---------- små animationer ----------
 // Ligger øverst og tager ikke imod tryk eller pen. Kan slås fra under ⋯ → Helligdage og mærkedage.
 const FX = (() => {
@@ -1680,7 +1685,38 @@ const FX = (() => {
       }
     });
   }
-  return { snow, fireworks, confetti };
+  // Stjernestøv: ottetakkede sølvstjerner og støv, der vælter ud fra midten i tre bølger
+  function stardust(dur = 8200) {
+    const cols = ['#ffffff', '#e4e8ee', '#c9cfd8', '#aeb5c0', '#f4f6f9'], parts = []; let b = 0, cx, cy;
+    const star = (x, px, py, r, rot) => {
+      x.save(); x.translate(px, py); x.rotate(rot); x.strokeStyle = x.fillStyle; x.lineWidth = Math.max(.7, r * .09); x.lineCap = 'round'; x.beginPath();
+      for (let i = 0; i < 4; i++) { const a = i * Math.PI / 4; x.moveTo(-Math.cos(a) * r, -Math.sin(a) * r); x.lineTo(Math.cos(a) * r, Math.sin(a) * r); }
+      x.stroke(); x.restore();
+    };
+    const spawn = (e, burst) => {
+      const a = Math.random() * 6.283, v = (burst ? 2.6 : 1.2) + Math.random() * (burst ? 7 : 4), big = Math.random() < .16;
+      parts.push({ x: cx, y: cy, vx: Math.cos(a) * v, vy: Math.sin(a) * v, sw: (Math.random() - .5) * .03, r: big ? 4 + Math.random() * 4 : .8 + Math.random() * 1.5, star: big,
+        born: e, life: 3400 + Math.random() * 2600, ph: Math.random() * 6, c: cols[Math.floor(Math.random() * cols.length)], rot: Math.random() });
+    };
+    run(dur, (x, e, W, H) => {
+      if (cx === undefined) { cx = W / 2; cy = H * .45; }
+      for (const [at, n] of [[350, 110], [1150, 70], [2100, 50]]) if (b < at && e > at) { b = at; for (let i = 0; i < n; i++) spawn(e, true); }
+      if (e > 350 && e < 3200) for (let i = 0; i < 3; i++) spawn(e, false);
+      if (e > 1600 && e < dur - 1500 && Math.random() < .12) { // enkelte glimt bagefter
+        const a = Math.random() * 6.283, d = 60 + Math.random() * Math.min(W, H) * .5;
+        parts.push({ x: cx + Math.cos(a) * d, y: cy + Math.sin(a) * d, vx: 0, vy: 0, sw: 0, r: 4 + Math.random() * 4, star: true, born: e, life: 1500, ph: 0, c: '#ffffff', rot: Math.random() });
+      }
+      for (const p of parts) {
+        const a = (e - p.born) / p.life; if (a >= 1) continue;
+        const vx = p.vx, vy = p.vy; p.vx = vx * .977 - vy * p.sw; p.vy = vy * .977 + vx * p.sw + .012;
+        p.x += p.vx; p.y += p.vy;
+        const tw = .55 + .45 * Math.sin((e - p.born) / 130 + p.ph);
+        x.globalAlpha = Math.max(0, (1 - a) * tw * Math.min(1, a * 12)); x.fillStyle = p.c;
+        if (p.star) star(x, p.x, p.y, p.r * (1 + .35 * tw), p.rot + a); else { x.beginPath(); x.arc(p.x, p.y, p.r * .6, 0, 7); x.fill(); }
+      }
+    });
+  }
+  return { snow, fireworks, confetti, stardust };
 })();
 // Sne hver gang appen åbnes 24.–26. dec (højst hvert 10. min); fyrværkeri og konfetti én gang på dagen.
 let lastSnow = 0;
@@ -1691,7 +1727,9 @@ function dayFx(force) {
   const once = id => { if (!force && shown[id] === k) return false; shown[id] = k; save(); return true; };
   if (m === 11 && dt >= 24 && dt <= 26) { if (force || Date.now() - lastSnow > 6e5) { lastSnow = Date.now(); FX.snow(); } return; }
   if (m === 11 && dt === 31) { if (once('ny')) FX.fireworks(); return; }
-  if (marksOn(d).some(x => x.confetti) && once('conf')) FX.confetti();
+  const fxs = marksOn(d).map(markFx);
+  if (fxs.includes('stardust')) { if (once('conf')) FX.stardust(); }
+  else if (fxs.includes('confetti') && once('conf')) FX.confetti();
 }
 
 // ---------- start ----------

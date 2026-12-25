@@ -214,6 +214,7 @@ header #color .cd{display:inline-block;width:18px;height:18px;border-radius:50%;
 .mrow{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--line);font-size:16px}
 .mrow .nm{flex:1;min-width:0;word-break:break-word}
 .mrow .dt{color:var(--dim);font-size:14px}
+.mfx{font-size:12px;color:var(--dim);padding:2px 0}.mfx.no{color:var(--faint)}
 .mrow .x{color:var(--faint);font-size:20px;padding:0 6px}
 .ckl{display:flex;gap:10px;align-items:center;color:var(--dim);font-size:15px;margin:4px 0 12px}
 .ckl input{width:20px;height:20px;accent-color:#fff;padding:0}
