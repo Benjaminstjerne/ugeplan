@@ -1640,7 +1640,7 @@ const FX = (() => {
     }
     return { c, s };
   }
-  function snow(dur = 25000) {
+  function snow(dur = 45000) {
     const kinds = [[[.55, .28]], [[.45, .3], [.75, .2]], [[.35, .22], [.62, .3]], [[.6, .4]]];
     const sprites = [];
     for (const k of kinds) for (const r of [4, 6, 8.5]) sprites.push(flake(r, k));
@@ -1648,9 +1648,9 @@ const FX = (() => {
     run(dur, (x, e, W, H) => {
       if (!f) f = Array.from({ length: Math.round(W * H / 9000) }, () => {
         const sp = sprites[Math.floor(Math.random() * sprites.length)];
-        return { sp, x: Math.random() * W, y: Math.random() * H * 1.1 - H * .25, v: .12 + Math.random() * .2 + sp.s / 90, rot: Math.random() * 6, vr: (Math.random() - .5) * .006, ph: Math.random() * 6, a: .55 + Math.random() * .4 };
+        return { sp, x: Math.random() * W, y: -12 - Math.random() * H * .35, v: .12 + Math.random() * .2 + sp.s / 90, rot: Math.random() * 6, vr: (Math.random() - .5) * .006, ph: Math.random() * 6, a: .55 + Math.random() * .4 };
       });
-      const fade = e > dur - 3000 ? Math.max(0, (dur - e) / 3000) : Math.min(1, e / 1200);
+      const fade = e > dur - 3000 ? Math.max(0, (dur - e) / 3000) : 1; // starter oppe over skærmen og daler ned
       for (const p of f) {
         p.y += p.v; p.x += Math.sin(e / 2600 + p.ph) * .2; p.rot += p.vr;
         if (p.y > H + 12) { p.y = -12; p.x = Math.random() * W; }
